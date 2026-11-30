@@ -183,7 +183,8 @@ if(!function_exists('gso_par_ics_exists_in_tables')){
             if ($tableName === '') {
                 continue;
             }
-            $sql = "SELECT 1 FROM {$tableName} WHERE par_ics_number='{$safeCandidate}' LIMIT 1";
+            $sql = "SELECT 1 FROM {$tableName} WHERE par_ics_number='{$safeCandidate}'
+                    OR TRIM(par_ics_number)='{$safeCandidate}' LIMIT 1";
             $result = mysqli_query($conn, $sql);
             if ($result && mysqli_num_rows($result) > 0) {
                 return true;
@@ -7860,101 +7861,84 @@ if (isset($_POST['bulkTransferPar'])) {
         }
     };
 
-    mysqli_begin_transaction($conn);
+    require_once __DIR__ . '/../include/transfer_form_numbers.php';
     try {
-        foreach ($parList as $par) {
-            $parSafe = mysqli_real_escape_string($conn, $par);
+        gso_with_form_number_transaction($conn, function () use (
+            $conn, $parList, $destIsGF, $newUserId, $newDept, $referenceNumber,
+            $reason, $condition, $today, $ptrPrefix, &$ptrCounter, &$usedPtrs,
+            &$movedCount, $run, $uid, $uip
+        ) {
+            foreach ($parList as $par) {
+                $parSafe = mysqli_real_escape_string($conn, $par);
 
-            // Determine source fund table
-            $srcIsGF = true;
-            $curr    = mysqli_query($conn, "SELECT emp_id, dept_id, category FROM general_fund_property_history WHERE par_number='$parSafe' AND status='1' LIMIT 1");
-            if (!$curr || mysqli_num_rows($curr) !== 1) {
-                $srcIsGF = false;
-                $curr    = mysqli_query($conn, "SELECT emp_id, sch_id AS dept_id, category FROM sef_property_history WHERE property_number='$parSafe' AND status='1' LIMIT 1");
-                if (!$curr || mysqli_num_rows($curr) !== 1) continue;
-            }
-            $currRow      = mysqli_fetch_assoc($curr);
-            $category     = $currRow['category'];
-            $prevEmpName  = mysqli_real_escape_string($conn, get_emp_name($conn, $currRow['emp_id']));
-            $prevDeptName = mysqli_real_escape_string($conn, get_dept_name($conn, $currRow['dept_id']));
-
-            // Keep the property's existing PAR/ICS No. during transfer. Generate one
-            // only for older records where the value is currently empty.
-            $sourceTable  = $srcIsGF ? 'par_gen_fund' : 'property_sef';
-            $sourcePnCol  = $srcIsGF ? 'par_number' : 'property_number';
-            $numberResult = mysqli_query($conn, "SELECT par_ics_number, date_aquired FROM $sourceTable WHERE $sourcePnCol='$parSafe' LIMIT 1 FOR UPDATE");
-            if (!$numberResult || mysqli_num_rows($numberResult) !== 1) {
-                throw new Exception('Property record was not found for ' . $par . '.');
-            }
-            $numberRow    = mysqli_fetch_assoc($numberResult);
-            $parIcsNumber = trim((string)($numberRow['par_ics_number'] ?? ''));
-            if ($parIcsNumber === '') {
-                $acquisitionPeriod = gso_par_ics_acquisition_period($numberRow['date_aquired']);
-                if ($acquisitionPeriod !== null) {
-                    $formCategory = str_replace('.', '', strtoupper(trim($category)));
-                    $parIcsNumber = gso_generate_next_par_ics_number($conn, $formCategory, $acquisitionPeriod);
+                // Determine source fund table
+                $srcIsGF = true;
+                $curr    = mysqli_query($conn, "SELECT emp_id, dept_id, category FROM general_fund_property_history WHERE par_number='$parSafe' AND status='1' LIMIT 1");
+                if (!$curr || mysqli_num_rows($curr) !== 1) {
+                    $srcIsGF = false;
+                    $curr    = mysqli_query($conn, "SELECT emp_id, sch_id AS dept_id, category FROM sef_property_history WHERE property_number='$parSafe' AND status='1' LIMIT 1");
+                    if (!$curr || mysqli_num_rows($curr) !== 1) continue;
                 }
+                $currRow      = mysqli_fetch_assoc($curr);
+                $category     = $currRow['category'];
+                $prevEmpName  = mysqli_real_escape_string($conn, get_emp_name($conn, $currRow['emp_id']));
+                $prevDeptName = mysqli_real_escape_string($conn, get_dept_name($conn, $currRow['dept_id']));
+
+                // Deactivate current history
+                if ($srcIsGF) {
+                    $run("UPDATE general_fund_property_history SET status='0', created_at='$today' WHERE par_number='$parSafe' AND status='1'", true);
+                } else {
+                    $run("UPDATE sef_property_history SET status='0', created_at='$today' WHERE property_number='$parSafe' AND status='1'", true);
+                }
+
+                // Move physical data between fund tables when fund type changes
+                if ($srcIsGF && !$destIsGF) {
+                    // GF → SEF: copy from par_gen_fund to property_sef, then remove from par_gen_fund
+                    $run("INSERT INTO property_sef (category,item,unit,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,fund,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks)
+                        SELECT category,item,unit,model,description,serial_number,serial_number_2,par_number,unit_value,date_aquired,account_code,'SPECIAL EDUCATION FUND',supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks
+                        FROM par_gen_fund WHERE par_number='$parSafe' LIMIT 1", true);
+                    $run("DELETE FROM par_gen_fund WHERE par_number='$parSafe'", true);
+                } elseif (!$srcIsGF && $destIsGF) {
+                    // SEF → GF: copy from property_sef to par_gen_fund, then remove from property_sef
+                    $run("INSERT INTO par_gen_fund (category,item,unit,model,description,serial_number,serial_number_2,par_number,unit_value,date_aquired,account_code,fund,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks)
+                        SELECT category,item,unit,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,'GENERAL FUND',supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks
+                        FROM property_sef WHERE property_number='$parSafe' LIMIT 1", true);
+                    $run("DELETE FROM property_sef WHERE property_number='$parSafe'", true);
+                }
+
+                // Insert active history in the destination fund table
+                if ($destIsGF) {
+                    $run("INSERT INTO general_fund_property_history (emp_id,dept_id,par_number,reference_number,status,category,created_at) VALUES ('$newUserId','$newDept','$parSafe','$referenceNumber','1','$category','$today')");
+                } else {
+                    $run("INSERT INTO sef_property_history (emp_id,sch_id,property_number,reference_number,status,category,created_at) VALUES ('$newUserId','$newDept','$parSafe','$referenceNumber','1','$category','$today')");
+                }
+
+                // Generate unique PTR number for this item
+                do {
+                    $ptrCounter++;
+                    $ptr       = $ptrPrefix . sprintf('%03d', $ptrCounter);
+                    $ptrEsc    = mysqli_real_escape_string($conn, $ptr);
+                    $ptrExists = !empty($usedPtrs[$ptr]) || (bool)mysqli_num_rows(mysqli_query($conn, "SELECT 1 FROM items_user_history WHERE ptr_number='$ptrEsc' LIMIT 1"));
+                } while ($ptrExists);
+                $usedPtrs[$ptr] = true;
+
+                $run("INSERT INTO items_user_history (par_number,new_user,new_dept,previous_user,previous_dept,reason,unit_condition,reference_number,ptr_number) VALUES ('$parSafe','$newUserId','$newDept','$prevEmpName','$prevDeptName',$reason,$condition,'$referenceNumber','$ptrEsc')");
+                $run("INSERT INTO activity_log (admin_id,ip_address,activity) VALUES ('$uid','$uip','" . mysqli_real_escape_string($conn, "Transferred $par to new user id $newUserId") . "')");
+                $movedCount++;
             }
-            $parIcsNumberSql = $parIcsNumber === ''
-                ? 'NULL'
-                : "'" . mysqli_real_escape_string($conn, $parIcsNumber) . "'";
 
-            // Deactivate current history
-            if ($srcIsGF) {
-                $run("UPDATE general_fund_property_history SET status='0', created_at='$today' WHERE par_number='$parSafe' AND status='1'", true);
-            } else {
-                $run("UPDATE sef_property_history SET status='0', created_at='$today' WHERE property_number='$parSafe' AND status='1'", true);
+            if ($movedCount < 1) {
+                throw new Exception('No active property records were found for transfer.');
             }
 
-            // Move physical data between fund tables when fund type changes
-            if ($srcIsGF && !$destIsGF) {
-                // GF → SEF: copy from par_gen_fund to property_sef, then remove from par_gen_fund
-                $run("INSERT INTO property_sef (category,item,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,fund,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks)
-                    SELECT category,item,model,description,serial_number,serial_number_2,par_number,unit_value,date_aquired,account_code,'SPECIAL EDUCATION FUND',supplier,$parIcsNumberSql,purchase_order,purchase_request,obr_number,jev_number,remarks
-                    FROM par_gen_fund WHERE par_number='$parSafe' LIMIT 1", true);
-                $run("DELETE FROM par_gen_fund WHERE par_number='$parSafe'", true);
-            } elseif (!$srcIsGF && $destIsGF) {
-                // SEF → GF: copy from property_sef to par_gen_fund, then remove from property_sef
-                $run("INSERT INTO par_gen_fund (category,item,model,description,serial_number,serial_number_2,par_number,unit_value,date_aquired,account_code,fund,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks)
-                    SELECT category,item,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,'GENERAL FUND',supplier,$parIcsNumberSql,purchase_order,purchase_request,obr_number,jev_number,remarks
-                    FROM property_sef WHERE property_number='$parSafe' LIMIT 1", true);
-                $run("DELETE FROM property_sef WHERE property_number='$parSafe'", true);
-            } elseif ($parIcsNumber !== '') {
-                // Populate a missing number for same-fund transfers.
-                $destTable = $destIsGF ? 'par_gen_fund' : 'property_sef';
-                $destPnCol = $destIsGF ? 'par_number'   : 'property_number';
-                $run("UPDATE $destTable SET par_ics_number=$parIcsNumberSql WHERE $destPnCol='$parSafe' AND COALESCE(TRIM(par_ics_number), '') = '' LIMIT 1");
+            $transferRows = gso_active_transfer_form_rows($conn, $referenceNumber);
+            if (count($transferRows) !== $movedCount) {
+                throw new RuntimeException('Could not verify the transferred equipment.');
             }
-
-            // Insert active history in the destination fund table
-            if ($destIsGF) {
-                $run("INSERT INTO general_fund_property_history (emp_id,dept_id,par_number,reference_number,status,category,created_at) VALUES ('$newUserId','$newDept','$parSafe','$referenceNumber','1','$category','$today')");
-            } else {
-                $run("INSERT INTO sef_property_history (emp_id,sch_id,property_number,reference_number,status,category,created_at) VALUES ('$newUserId','$newDept','$parSafe','$referenceNumber','1','$category','$today')");
-            }
-
-            // Generate unique PTR number for this item
-            do {
-                $ptrCounter++;
-                $ptr       = $ptrPrefix . sprintf('%03d', $ptrCounter);
-                $ptrEsc    = mysqli_real_escape_string($conn, $ptr);
-                $ptrExists = !empty($usedPtrs[$ptr]) || (bool)mysqli_num_rows(mysqli_query($conn, "SELECT 1 FROM items_user_history WHERE ptr_number='$ptrEsc' LIMIT 1"));
-            } while ($ptrExists);
-            $usedPtrs[$ptr] = true;
-
-            $run("INSERT INTO items_user_history (par_number,new_user,new_dept,previous_user,previous_dept,reason,unit_condition,reference_number,ptr_number) VALUES ('$parSafe','$newUserId','$newDept','$prevEmpName','$prevDeptName',$reason,$condition,'$referenceNumber','$ptrEsc')");
-            $run("INSERT INTO activity_log (admin_id,ip_address,activity) VALUES ('$uid','$uip','" . mysqli_real_escape_string($conn, "Transferred $par to new user id $newUserId") . "')");
-            $movedCount++;
-        }
-
-        if ($movedCount < 1) {
-            throw new Exception('No active property records were found for transfer.');
-        }
-
-        mysqli_commit($conn);
+            gso_assign_summary_form_numbers($conn, $transferRows);
+        });
         echo json_encode(['status' => 200, 'message' => 'Bulk transfer completed successfully.', 'data' => ['reference_number' => $referenceNumber]]);
-    } catch (Exception $e) {
-        mysqli_rollback($conn);
+    } catch (Throwable $e) {
         echo json_encode(['status' => 500, 'message' => 'Bulk transfer failed: ' . $e->getMessage()]);
     }
     return false;

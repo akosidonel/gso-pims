@@ -508,6 +508,46 @@ function gso_ics_fund_cluster(string $fund): string {
     }
 }
 
+// Repair active transfers by reference so partial reprints keep the full group's number.
+$transferSummaryRows = [];
+if ($rows && !isset($inventorySelectionRows) && !isset($_GET['inventory_par'])) {
+    require_once __DIR__ . '/../config/session_bootstrap.php';
+    gso_start_secure_session();
+    if (PHP_SAPI === 'cli' || !empty($_SESSION['alogin'])) {
+        if (!defined('GSO_AUTH_LIB_ONLY')) {
+            define('GSO_AUTH_LIB_ONLY', true);
+        }
+        require_once __DIR__ . '/../auth/auth.php';
+        require_once __DIR__ . '/../include/transfer_form_numbers.php';
+        $propertiesByReference = [];
+        foreach ($rows as $row) {
+            if (($row['source'] ?? '') === 'OLD' && !empty($row['reference_number'])) {
+                $propertiesByReference[$row['reference_number']][] = $row['par_number'];
+            }
+        }
+        try {
+            foreach ($propertiesByReference as $reference => $properties) {
+                $prepared = gso_transfer_rows_for_print($conn, $reference, 'ICS', $properties);
+                foreach ($prepared as $property => $row) {
+                    $row['fund_cluster'] = gso_ics_fund_cluster($row['inventory_table']);
+                    $transferSummaryRows[$reference][$property] = $row;
+                }
+            }
+        } catch (Throwable $error) {
+            http_response_code(422);
+            header('Content-Type: text/plain; charset=UTF-8');
+            exit('Unable to prepare the transfer ICS: ' . $error->getMessage());
+        }
+    }
+}
+$preparedTransfers = [];
+foreach ($transferSummaryRows as $prepared) {
+    array_push($preparedTransfers, ...array_values($prepared));
+}
+$rows = array_filter($rows, static fn(array $row): bool =>
+    ($row['source'] ?? '') !== 'OLD'
+    || !isset($transferSummaryRows[$row['reference_number'] ?? ''][$row['par_number']]));
+
 // Ensure each row has a par_ics_number; if missing, generate and persist
 if (count($rows) > 0) {
     foreach ($rows as $idx => $r) {
@@ -1164,6 +1204,7 @@ function render_ics_page($pdf, $row, $ics_no) {
 
 $isInventorySelection = isset($inventorySelectionRows);
 $rows = summarizePrintRows($rows, groupByUnitValue: $isInventorySelection, preserveFormDetails: $isInventorySelection);
+$rows = array_merge($rows, summarizePrintRows($preparedTransfers, true, true, true));
 
 // Build one page per item (or per summarized group)
 if (count($rows) > 0) {

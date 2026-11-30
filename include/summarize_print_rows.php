@@ -101,7 +101,7 @@ function collapsePropertyNumbers(array $propertyNumbers): string {
     return implode("\n", $outParts);
 }
 
-function summarizePrintRows(array $rows, bool $groupByUnitValue = false, bool $preserveFormDetails = false): array {
+function summarizePrintRows(array $rows, bool $groupByUnitValue = false, bool $preserveFormDetails = false, bool $groupByAcquisitionPeriod = false): array {
     $grouped = [];
 
     foreach ($rows as $row) {
@@ -131,7 +131,7 @@ function summarizePrintRows(array $rows, bool $groupByUnitValue = false, bool $p
         if ($preserveFormDetails) {
             $formFields = ['item', 'department_name', 'fund', 'supplier', 'purchase_order',
                 'purchase_request', 'obr_number', 'account_code', 'previous_user', 'previous_dept'];
-            if (($row['category'] ?? '') === 'PAR') {
+            if (($row['category'] ?? '') === 'PAR' && !$groupByAcquisitionPeriod) {
                 $formFields[] = 'date_aquired';
             }
             $formDetails = array_map(static fn(string $field): string => trim((string)($row[$field] ?? '')), $formFields);
@@ -139,6 +139,11 @@ function summarizePrintRows(array $rows, bool $groupByUnitValue = false, bool $p
                 ? trim((string)($row['reference_number'] ?? ''))
                 : '';
             $formGroup = $transferReference !== '' ? ['transfer', $transferReference] : ['form', $formNumber];
+            if ($groupByAcquisitionPeriod) {
+                // A selected PAR summary has one acquisition-based number, regardless of old numbers.
+                $formGroup = ['acquisition', gso_par_ics_acquisition_period($row['date_aquired'] ?? null),
+                    $row['category'] ?? '', $row['inventory_table'] ?? '', $row['reference_number'] ?? ''];
+            }
             $key = serialize([$key, $formGroup, $formDetails]);
         }
 
