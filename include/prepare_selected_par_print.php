@@ -32,7 +32,7 @@ function gso_with_form_number_transaction(mysqli $conn, callable $work) {
 /** Assign one number per summary inside the form numbering transaction. */
 function gso_assign_summary_form_numbers(mysqli $conn, array $rows): array {
     $propertyColumns = ['par_gen_fund' => 'par_number', 'property_sef' => 'property_number'];
-    $numberTables = array_merge(gso_par_ics_source_tables(true), ['return_to_stock']);
+    $numberTables = array_merge(gso_par_ics_source_tables($conn), ['return_to_stock']);
     foreach ($rows as &$row) {
         $table = $row['inventory_table'] ?? '';
         $column = $propertyColumns[$table] ?? null;

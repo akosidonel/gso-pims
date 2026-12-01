@@ -26,7 +26,7 @@ function generateParIcsNumberNewPurchase(mysqli $conn, string $category, string 
 
 function gso_fetch_new_condition_ics_rows(mysqli $conn, string $table, string $historyTable, array $refs, array $pars): array {
     $rows = [];
-    if (count($refs) === 0) { return $rows; }
+    if (!$refs || !gso_table_exists($conn, $table) || !gso_table_exists($conn, $historyTable)) { return $rows; }
 
     $tableSafe = preg_replace('/[^A-Za-z0-9_]/', '', $table);
     $historySafe = preg_replace('/[^A-Za-z0-9_]/', '', $historyTable);
@@ -208,6 +208,13 @@ $pars = $parsRaw !== ''
     : ($parFilter !== '' ? [$parFilter] : []);
 $parsIn = count($pars) ? implode(',', array_fill(0, count($pars), '?')) : '';
 $rows = [];
+if ($ref_num !== '' || $refs_csv !== '') {
+    if (!defined('GSO_AUTH_LIB_ONLY')) {
+        define('GSO_AUTH_LIB_ONLY', true);
+    }
+    require_once __DIR__ . '/../auth/auth.php';
+    $newPurchaseJoin = gso_new_purchase_print_join();
+}
 if (isset($inventorySelectionRows)) {
     $rows = $inventorySelectionRows;
 } elseif (isset($_GET['inventory_par'])) {
@@ -260,13 +267,7 @@ if (isset($inventorySelectionRows)) {
                 FROM new_purchase_history
                 WHERE reference_number IN ($placeholders) AND status = 1
             ) AS h
-            JOIN new_purchase AS np ON np.id = IF(
-                UPPER(COALESCE(h.par_number, '')) LIKE 'NPID:%',
-                CAST(SUBSTRING(h.par_number, 6) AS UNSIGNED),
-                (SELECT np2.id FROM new_purchase AS np2
-                 WHERE np2.property_number = h.par_number
-                 ORDER BY (COALESCE(np2.unit_value, 0) > 0) DESC, np2.id ASC LIMIT 1)
-            )
+            $newPurchaseJoin
             LEFT JOIN department AS d ON d.dept_id = h.dept_id
             LEFT JOIN employee AS e ON e.emp_id = h.emp_id
             WHERE REPLACE(UPPER(h.category), '.', '') = 'ICS'
@@ -391,13 +392,7 @@ if (isset($inventorySelectionRows)) {
             FROM new_purchase_history
             WHERE reference_number = ? AND status = 1
         ) AS h
-        JOIN new_purchase AS np ON np.id = IF(
-            UPPER(COALESCE(h.par_number, '')) LIKE 'NPID:%',
-            CAST(SUBSTRING(h.par_number, 6) AS UNSIGNED),
-            (SELECT np2.id FROM new_purchase AS np2
-             WHERE np2.property_number = h.par_number
-             ORDER BY (COALESCE(np2.unit_value, 0) > 0) DESC, np2.id ASC LIMIT 1)
-        )
+        $newPurchaseJoin
         LEFT JOIN department AS d ON d.dept_id = h.dept_id
         LEFT JOIN employee as e ON e.emp_id = h.emp_id
         WHERE REPLACE(UPPER(h.category), '.', '') = 'ICS'

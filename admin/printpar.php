@@ -4,6 +4,10 @@ ini_set('display_errors', '0');
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
 require_once __DIR__ . '/../database/databaseConnection.php';
 require_once __DIR__ . '/../tcpdf/tcpdf.php';
+if (!defined('GSO_AUTH_LIB_ONLY')) {
+  define('GSO_AUTH_LIB_ONLY', true);
+}
+require_once __DIR__ . '/../auth/auth.php';
 
 $refnumber = isset($_GET['refnumber']) ? trim((string)$_GET['refnumber']) : '';
 if ($refnumber === '' && isset($_GET['reference_number'])) {
@@ -143,6 +147,7 @@ foreach ($referenceNumbers as $referenceNumber) {
 }
 
 // NEW purchases (preferred): new_purchase_history + new_purchase
+$newPurchaseJoin = gso_new_purchase_print_join();
 $sqlNew = "
   SELECT
     'NEW' AS item_condition,
@@ -168,13 +173,7 @@ $sqlNew = "
     FROM new_purchase_history
     WHERE reference_number IN ($referencePlaceholders) AND status = 1
   ) AS h
-  JOIN new_purchase AS np ON np.id = IF(
-      UPPER(COALESCE(h.par_number, '')) LIKE 'NPID:%',
-      CAST(SUBSTRING(h.par_number, 6) AS UNSIGNED),
-      (SELECT np2.id FROM new_purchase AS np2
-       WHERE np2.property_number = h.par_number
-       ORDER BY (COALESCE(np2.unit_value, 0) > 0) DESC, np2.id ASC LIMIT 1)
-  )
+  $newPurchaseJoin
   LEFT JOIN employee AS e ON e.emp_id = h.emp_id
   LEFT JOIN department AS d ON (
     d.dept_id = h.dept_id
@@ -353,7 +352,7 @@ if (count($items) === 0 && ($stmt = $conn->prepare($sqlSef))) {
 }
 
 function gso_printpar_append_fund_rows(mysqli $conn, array &$items, array &$meta, string $table, string $historyTable, string $unitSelect, array $referenceNumbers, array $pars): void {
-  if (count($referenceNumbers) === 0) { return; }
+  if (!$referenceNumbers || !gso_table_exists($conn, $table) || !gso_table_exists($conn, $historyTable)) { return; }
   $referencePlaceholders = implode(',', array_fill(0, count($referenceNumbers), '?'));
   $parsFilter = count($pars) ? ' AND COALESCE(NULLIF(f.property_number, \'\'), h.par_number, \'\') IN (' . implode(',', array_fill(0, count($pars), '?')) . ')' : '';
   $sql = "
@@ -490,6 +489,7 @@ function gso_fetch_bundles_for_parent(mysqli $conn, string $bundleWith): array {
 
   $gfColumns = gso_bundle_table_columns($conn, 'bundle_gen_fund');
   $sefColumns = gso_bundle_table_columns($conn, 'bundle_sef');
+  $newPurchaseBundleJoin = gso_new_purchase_print_bundle_join();
 
   $sql = "
     SELECT
@@ -506,14 +506,7 @@ function gso_fetch_bundles_for_parent(mysqli $conn, string $bundleWith): array {
       UNION ALL
       SELECT property_number, bundle_with, " . gso_bundle_union_field($sefColumns, 'item') . ", " . gso_bundle_union_field($sefColumns, 'model') . ", " . gso_bundle_union_field($sefColumns, 'description') . ", " . gso_bundle_union_field($sefColumns, 'serial_number') . ", " . gso_bundle_union_field($sefColumns, 'serial_number_2') . " FROM bundle_sef
     ) nb
-    LEFT JOIN new_purchase np_bundle ON np_bundle.id = (
-      SELECT np2.id
-      FROM new_purchase np2
-      WHERE np2.property_number = nb.property_number
-        AND COALESCE(np2.unit_value, 0) = 0
-      ORDER BY np2.id ASC
-      LIMIT 1
-    )
+    $newPurchaseBundleJoin
     LEFT JOIN par_gen_fund gf ON gf.par_number = nb.property_number
     LEFT JOIN property_sef sf ON sf.property_number = nb.property_number
     WHERE UPPER(nb.bundle_with) = UPPER(?)

@@ -11,7 +11,7 @@ function checkSelectedPar(bool $condition, string $message): void {
     if (!$condition) { throw new RuntimeException($message); }
 }
 
-foreach (array_merge(gso_par_ics_source_tables(true), ['return_to_stock']) as $table) {
+foreach (array_merge(gso_par_ics_source_tables($conn), ['return_to_stock']) as $table) {
     $conn->query("CREATE TEMPORARY TABLE {$table} (
         par_number VARCHAR(80) PRIMARY KEY, par_ics_number VARCHAR(80),
         date_aquired VARCHAR(30), unit_value DECIMAL(14,2), description TEXT

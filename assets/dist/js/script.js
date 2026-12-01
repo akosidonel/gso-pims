@@ -3278,6 +3278,7 @@ $(function(){
         url: '../auth/fetch_new_purchase_summary.php',
         type: 'POST',
         cache: false,
+        timeout: 15000,
         dataSrc: function (resp) {
           return resp && $.isArray(resp.data) ? resp.data : [];
         }
@@ -3547,6 +3548,7 @@ $(function(){
           url: '../auth/fetch_new_purchase_summary.php',
           type: 'POST',
           dataType: 'json',
+          timeout: 15000,
           data: { select_all: 1, search: { value: addItemNpTable.search() } },
           success: function (response) {
             if (revision !== npSelectionRevision) { return; }
@@ -9237,17 +9239,18 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
     return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
-  function applyParIcsPreview(list){
+  function applyParIcsPreview(list, messages){
     $('#itemSetRows .item-set-card').each(function(index){
       var $row = $(this);
+      var $input = $row.find('.js-item-par-ics');
       if ($row.find('.js-item-manual-par-ics').is(':checked')) {
-        var manualValue = String($row.find('.js-item-par-ics').val() || '').trim().toUpperCase();
-        $row.find('.js-item-par-ics').val(manualValue);
+        var manualValue = String($input.val() || '').trim().toUpperCase();
+        $input.val(manualValue);
         $row.find('.js-item-par-ics-value').val(manualValue);
         return;
       }
       var value = String(list[index] || '').trim().toUpperCase();
-      $row.find('.js-item-par-ics').val(value);
+      $input.val(value).attr('placeholder', value ? '' : (messages[index] || ''));
       $row.find('.js-item-par-ics-value').val(value);
     });
   }
@@ -10288,27 +10291,36 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
   }
 
   function updateParIcsNumbers() {
-    var rows = $('#itemSetRows .item-set-card').toArray();
-    if (!rows.length) {
-      applyParIcsPreview([]);
-      return;
-    }
-
     var selectedYear = String($('#year').val() || '').trim().toUpperCase();
     var reqId = Date.now() + Math.random();
     updateParIcsNumbers.lastReqId = reqId;
-    var list = [];
-    var requestRows = [];
-    rows.forEach(function(row, index){
+    var messages = [];
+    var requestRows = $('#itemSetRows .item-set-card').toArray().map(function(row, index){
       var $row = $(row);
       var isManual = $row.find('.js-item-manual-par-ics').is(':checked');
-      list[index] = isManual ? String($row.find('.js-item-par-ics').val() || '').trim().toUpperCase() : '';
-      requestRows.push({
-        category: String($row.find('.js-item-category').val() || '').trim().toUpperCase(),
-        group: getSetAccountabilityKey(index + 1),
-        skip: isManual ? 1 : 0
-      });
+      var category = String($row.find('.js-item-category').val() || '').trim().toUpperCase();
+      var group = getSetAccountabilityKey(index + 1);
+      if (!category) {
+        messages[index] = 'Select a category to generate a PAR/ICS No.';
+      } else if (!group) {
+        messages[index] = getSetDepartment(index + 1)
+          ? 'Select an end user to generate a PAR/ICS No.'
+          : 'Select a department to generate a PAR/ICS No.';
+      }
+      return { category: category, group: group, skip: isManual || !category || !group ? 1 : 0 };
     });
+
+    if (!requestRows.some(function(row){ return !row.skip; })) {
+      applyParIcsPreview([], messages);
+      return;
+    }
+
+    function showError(message){
+      requestRows.forEach(function(row, index){
+        if (!row.skip) { messages[index] = message; }
+      });
+      applyParIcsPreview([], messages);
+    }
 
     $.ajax({
       url: '../auth/auth.php',
@@ -10321,15 +10333,15 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
       },
       success: function(res){
         if (reqId !== updateParIcsNumbers.lastReqId) { return; }
-        var codes = res && Number(res.status) === 200 && Array.isArray(res.codes) ? res.codes : [];
-        requestRows.forEach(function(row, index){
-          if (!row.skip) { list[index] = String(codes[index] || '').trim().toUpperCase(); }
-        });
-        applyParIcsPreview(list);
+        if (res && Number(res.status) === 200 && Array.isArray(res.codes)) {
+          applyParIcsPreview(res.codes, messages);
+        } else {
+          showError((res && res.error) || 'Failed to generate PAR/ICS No.');
+        }
       },
       error: function(){
         if (reqId !== updateParIcsNumbers.lastReqId) { return; }
-        applyParIcsPreview(list);
+        showError('Unable to load PAR/ICS No. Please try again.');
       }
     });
   }

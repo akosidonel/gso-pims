@@ -351,6 +351,7 @@ if(!isset($_SESSION['alogin'])){
                     'BOOKS',
                     'CONSTRUCTION AND HEAVY EQUIPMENT',
                     'MOTOR VEHICLE',
+                    'OTHER TRANSPORTATION EQUIPMENT',
                     'DISASTER RESPONSE AND RESCUE EQUIPMENT',
                     'COMPUTER SOFTWARE',
                     'OTHER MAINTENANCE AND OPERATING EXPENSES',

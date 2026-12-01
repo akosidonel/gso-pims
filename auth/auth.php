@@ -1,4 +1,8 @@
 <?php
+if (defined('GSO_NP_SUMMARY_LIB_ONLY')) {
+    return;
+}
+
 require_once __DIR__ . '/../config/session_bootstrap.php';
 gso_start_secure_session();
 // Read-only metrics and previews must not block other requests from this session.
@@ -125,11 +129,12 @@ if(!function_exists('gso_reference_number_is_valid')){
     }
 }
 if(!function_exists('gso_par_ics_source_tables')){
-    function gso_par_ics_source_tables($includeOptional = true){
+    function gso_par_ics_source_tables(mysqli $conn){
         $tables = ['new_purchase', 'par_gen_fund', 'property_sef'];
-        if ($includeOptional) {
-            $tables[] = 'trust_fund';
-            $tables[] = 'donation';
+        foreach (['trust_fund', 'donation'] as $table) {
+            if (gso_table_exists($conn, $table)) {
+                $tables[] = $table;
+            }
         }
         return $tables;
     }
@@ -175,7 +180,7 @@ if(!function_exists('gso_par_ics_exists_in_tables')){
             return false;
         }
         if (empty($tables)) {
-            $tables = gso_par_ics_source_tables(true);
+            $tables = gso_par_ics_source_tables($conn);
         }
         $safeCandidate = mysqli_real_escape_string($conn, $candidate);
         foreach ($tables as $tableName) {
@@ -196,7 +201,7 @@ if(!function_exists('gso_par_ics_exists_in_tables')){
 if(!function_exists('gso_generate_next_par_ics_number')){
     function gso_generate_next_par_ics_number(mysqli $conn, $category, $yearAcquired = '', array $tables = []){
         if (empty($tables)) {
-            $tables = gso_par_ics_source_tables(true);
+            $tables = gso_par_ics_source_tables($conn);
         }
         $prefix = gso_build_par_ics_prefix($category, $yearAcquired);
         $prefixEsc = mysqli_real_escape_string($conn, $prefix);
@@ -5025,6 +5030,27 @@ if(!function_exists('gso_fetch_printpt_rows')){
     }
 }
 
+function gso_new_purchase_print_join(): string {
+    return "JOIN new_purchase AS np ON np.id = CASE
+        WHEN h.par_number LIKE 'NPID:%' THEN NULLIF(CAST(SUBSTRING(h.par_number, 6) AS UNSIGNED), 0)
+        WHEN NULLIF(h.par_number, '') IS NOT NULL THEN (
+            SELECT np2.id FROM new_purchase AS np2
+            WHERE np2.property_number = h.par_number
+            ORDER BY (COALESCE(np2.unit_value, 0) > 0) DESC, np2.id ASC LIMIT 1
+        ) END
+        AND h.par_number = CASE WHEN h.par_number LIKE 'NPID:%' THEN CONCAT('NPID:', np.id)
+            ELSE np.property_number END";
+}
+
+function gso_new_purchase_print_bundle_join(): string {
+    return "LEFT JOIN new_purchase np_bundle ON np_bundle.property_number = nb.property_number
+        AND COALESCE(np_bundle.unit_value, 0) = 0
+        AND np_bundle.id = (
+            SELECT MIN(np2.id) FROM new_purchase np2
+            WHERE np2.property_number = nb.property_number AND COALESCE(np2.unit_value, 0) = 0
+        )";
+}
+
 // Allow other PHP scripts (e.g., print templates) to include this file as a library without
 // running the request/JSON handlers below.
 if (defined('GSO_AUTH_LIB_ONLY') && GSO_AUTH_LIB_ONLY) {
@@ -6174,6 +6200,7 @@ if (!function_exists('gso_propnum_maps')) {
             '1-07-05-030' => '05-030',
             '1-07-05-020' => '05-020',
             '1-07-06-010' => '06-010',
+            '1-07-06-990' => '06-990',
             '1-07-07-020' => '07-020',
             '1-07-07-010' => '07-010',
             '1-07-05-070' => '05-070',
@@ -6247,6 +6274,27 @@ if (!function_exists('gso_propnum_table_col_for_fund')) {
     }
 }
 
+if (!function_exists('gso_propnum_lookup_columns')) {
+    function gso_propnum_lookup_columns($conn) {
+        $checks = [
+            ['new_purchase', 'property_number'],
+            ['new_purchase_history', 'par_number'],
+            ['new_bundle_purchase', 'property_number'],
+            ['new_bundle_purchase', 'bundle_with'],
+            ['par_gen_fund', 'par_number'],
+            ['property_sef', 'property_number'],
+            ['general_fund_property_history', 'par_number'],
+            ['sef_property_history', 'property_number'],
+        ];
+        foreach (['trust_fund', 'donation'] as $table) {
+            if (gso_table_exists($conn, $table)) {
+                $checks[] = [$table, 'property_number'];
+            }
+        }
+        return $checks;
+    }
+}
+
 if (!function_exists('gso_propnum_exists')) {
     function gso_propnum_exists($conn, $table, $col, $candidate) {
         $candidate = strtoupper(trim((string)$candidate));
@@ -6254,39 +6302,18 @@ if (!function_exists('gso_propnum_exists')) {
             return false;
         }
 
-        $checks = [
-            ['table' => 'new_purchase', 'col' => 'property_number'],
-            ['table' => 'new_purchase_history', 'col' => 'par_number'],
-            ['table' => 'new_bundle_purchase', 'col' => 'property_number'],
-            ['table' => 'new_bundle_purchase', 'col' => 'bundle_with'],
-            ['table' => 'par_gen_fund', 'col' => 'par_number'],
-            ['table' => 'property_sef', 'col' => 'property_number'],
-            ['table' => 'general_fund_property_history', 'col' => 'par_number'],
-            ['table' => 'sef_property_history', 'col' => 'property_number'],
-            ['table' => 'trust_fund', 'col' => 'property_number'],
-            ['table' => 'donation', 'col' => 'property_number'],
-        ];
-
+        $checks = gso_propnum_lookup_columns($conn);
         $table = preg_replace('/[^A-Za-z0-9_]/', '', (string)$table);
         $col = preg_replace('/[^A-Za-z0-9_]/', '', (string)$col);
-        if ($table !== '' && $col !== '') {
-            $alreadyIncluded = false;
-            foreach ($checks as $check) {
-                if ($check['table'] === $table && $check['col'] === $col) {
-                    $alreadyIncluded = true;
-                    break;
-                }
-            }
-            if (!$alreadyIncluded) {
-                $checks[] = ['table' => $table, 'col' => $col];
-            }
+        if ($table !== '' && $col !== '' && !in_array([$table, $col], $checks, true)) {
+            $checks[] = [$table, $col];
         }
 
         $sqlParts = [];
         $types = '';
         $params = [];
-        foreach ($checks as $check) {
-            $sqlParts[] = "SELECT 1 FROM {$check['table']} WHERE UPPER(TRIM(COALESCE({$check['col']}, ''))) = ?";
+        foreach ($checks as [$lookupTable, $lookupColumn]) {
+            $sqlParts[] = "SELECT 1 FROM {$lookupTable} WHERE UPPER(TRIM(COALESCE({$lookupColumn}, ''))) = ?";
             $types .= 's';
             $params[] = $candidate;
         }
@@ -6368,25 +6395,13 @@ if (!function_exists('gso_allocate_property_number_block')) {
         $existing = $lookupCache[$pattern] ?? null;
         if ($existing === null) {
             $existing = [];
-            $checks = [
-                ['table' => 'new_purchase', 'column' => 'property_number'],
-                ['table' => 'new_purchase_history', 'column' => 'par_number'],
-                ['table' => 'new_bundle_purchase', 'column' => 'property_number'],
-                ['table' => 'new_bundle_purchase', 'column' => 'bundle_with'],
-                ['table' => 'par_gen_fund', 'column' => 'par_number'],
-                ['table' => 'property_sef', 'column' => 'property_number'],
-                ['table' => 'general_fund_property_history', 'column' => 'par_number'],
-                ['table' => 'sef_property_history', 'column' => 'property_number'],
-                ['table' => 'trust_fund', 'column' => 'property_number'],
-                ['table' => 'donation', 'column' => 'property_number'],
-            ];
             $selects = [];
             $params = [];
-            foreach ($checks as $check) {
+            foreach (gso_propnum_lookup_columns($conn) as [$table, $column]) {
                 // Prefix range scans for canonical values and legacy values with surrounding spaces.
-                $selects[] = "SELECT UPPER(TRIM({$check['column']})) AS property_number FROM {$check['table']} WHERE {$check['column']} LIKE ?";
+                $selects[] = "SELECT UPPER(TRIM({$column})) AS property_number FROM {$table} WHERE {$column} LIKE ?";
                 $params[] = $pattern . '%';
-                $selects[] = "SELECT UPPER(TRIM({$check['column']})) AS property_number FROM {$check['table']} WHERE {$check['column']} LIKE ' %' AND UPPER(TRIM({$check['column']})) LIKE ?";
+                $selects[] = "SELECT UPPER(TRIM({$column})) AS property_number FROM {$table} WHERE {$column} LIKE ' %' AND UPPER(TRIM({$column})) LIKE ?";
                 $params[] = $pattern;
             }
             $sql = 'SELECT property_number FROM (' . implode(' UNION ALL ', $selects) . ') AS property_number_matches';
@@ -9664,11 +9679,11 @@ if (isset($_POST['update_new_purchase_group'])) {
         }
         if (isset($lastGeneratedParIcsByCategory[$rowCategory])) {
             $code = gso_next_par_ics_number_value($lastGeneratedParIcsByCategory[$rowCategory]);
-            while (gso_par_ics_exists_in_tables($conn, $code, gso_par_ics_source_tables(true))) {
+            while (gso_par_ics_exists_in_tables($conn, $code, gso_par_ics_source_tables($conn))) {
                 $code = gso_next_par_ics_number_value($code);
             }
         } else {
-            $code = gso_generate_next_par_ics_number($conn, $rowCategory, $year, gso_par_ics_source_tables(true));
+            $code = gso_generate_next_par_ics_number($conn, $rowCategory, $year, gso_par_ics_source_tables($conn));
         }
         $generatedParIcsByAccountability[$key] = $code;
         $lastGeneratedParIcsByCategory[$rowCategory] = $code;
@@ -10609,11 +10624,11 @@ if (isset($_POST['save_item'])) {
             if (!isset($parIcsCodeByAccountability[$key])) {
                 if (isset($lastParIcsCodeByCategory[$rowCategory])) {
                     $code = gso_next_par_ics_number_value($lastParIcsCodeByCategory[$rowCategory]);
-                    while (gso_par_ics_exists_in_tables($conn, $code, gso_par_ics_source_tables(true))) {
+                    while (gso_par_ics_exists_in_tables($conn, $code, gso_par_ics_source_tables($conn))) {
                         $code = gso_next_par_ics_number_value($code);
                     }
                 } else {
-                    $code = gso_generate_next_par_ics_number($conn, $rowCategory, $year, gso_par_ics_source_tables(true));
+                    $code = gso_generate_next_par_ics_number($conn, $rowCategory, $year, gso_par_ics_source_tables($conn));
                 }
                 $parIcsCodeByAccountability[$key] = $code;
                 $lastParIcsCodeByCategory[$rowCategory] = $code;
@@ -10659,9 +10674,12 @@ if (isset($_POST['save_item'])) {
         }
 
         // Prepared inserts for NEW-condition destination tables
-        $newFlowInsertSql = $isDonation
-            ? 'INSERT INTO donation (id,fund,category,unit,item,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-            : 'INSERT INTO new_purchase (fund,category,unit,item,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
+        $explicitPurchaseId = $isDonation || !gso_id_is_auto_increment($conn, $newFlowMainTable);
+        $purchaseTypes = ($explicitPurchaseId ? 'i' : '') . 'sssssssssdssssssssss';
+        $purchaseColumns = ($explicitPurchaseId ? 'id,' : '')
+            . 'fund,category,unit,item,model,description,serial_number,serial_number_2,property_number,unit_value,date_aquired,account_code,supplier,par_ics_number,purchase_order,purchase_request,obr_number,jev_number,remarks,created_at';
+        $purchasePlaceholders = implode(',', array_fill(0, strlen($purchaseTypes), '?'));
+        $newFlowInsertSql = "INSERT INTO {$newFlowMainTable} ({$purchaseColumns}) VALUES ({$purchasePlaceholders})";
         $stmtNewPurchase = mysqli_prepare($conn, $newFlowInsertSql);
         if (!$stmtNewPurchase) {
             echo json_encode(['status' => 500, 'message' => 'Unable to prepare item insert.']);
@@ -10713,11 +10731,12 @@ if (isset($_POST['save_item'])) {
             return -1;
         };
         $nextDonationId = $isDonation ? $nextManualFundId('donation', 'donation_history') : null;
+        $nextPurchaseId = $explicitPurchaseId && !$isDonation ? max(1, gso_next_int_id($conn, 'new_purchase', 'id')) : null;
 
         $purchaseBatch = [];
         $historyBatch = [];
-        $flushPurchaseBatch = function () use ($conn, $newFlowInsertSql, $newFlowHistoryInsertSql, $isDonation, &$purchaseBatch, &$historyBatch) {
-            gso_insert_batch($conn, $newFlowInsertSql, $isDonation ? 'isssssssssdssssssssss' : 'sssssssssdssssssssss', $purchaseBatch);
+        $flushPurchaseBatch = function () use ($conn, $newFlowInsertSql, $newFlowHistoryInsertSql, $purchaseTypes, $isDonation, &$purchaseBatch, &$historyBatch) {
+            gso_insert_batch($conn, $newFlowInsertSql, $purchaseTypes, $purchaseBatch);
             gso_insert_batch($conn, $newFlowHistoryInsertSql, $isDonation ? 'isississ' : 'iississ', $historyBatch);
             $purchaseBatch = [];
             $historyBatch = [];
@@ -10901,13 +10920,13 @@ if (isset($_POST['save_item'])) {
                         $poForPurchase, $prForPurchase, $obrForPurchase, $jevForPurchase,
                         $remarksForPurchase, $createdAt
                     ];
-                    if ($isDonation) {
-                        $newPurchaseId = (int)$nextDonationId--;
+                    if ($explicitPurchaseId) {
+                        $newPurchaseId = $isDonation ? $nextDonationId-- : $nextPurchaseId++;
                         array_unshift($purchaseRow, $newPurchaseId);
                         $purchaseBatch[] = $purchaseRow;
                     } elseif ($skipPropertyNumberForRow) {
                         if ($purchaseBatch) { $flushPurchaseBatch(); }
-                        $stmtNewPurchase->bind_param('sssssssssdssssssssss', ...$purchaseRow);
+                        $stmtNewPurchase->bind_param($purchaseTypes, ...$purchaseRow);
                         if (!$stmtNewPurchase->execute()) { throw new Exception('Item insert failed.'); }
                         $newPurchaseId = (int)mysqli_insert_id($conn);
                     } else {
@@ -11113,11 +11132,11 @@ if (isset($_POST['save_item'])) {
         if (!isset($parIcsCodeByAccountability[$key])) {
             if (isset($lastParIcsCodeByCategory[$rowCategory])) {
                 $code = gso_next_par_ics_number_value($lastParIcsCodeByCategory[$rowCategory]);
-                while (gso_par_ics_exists_in_tables($conn, $code, gso_par_ics_source_tables(true))) {
+                while (gso_par_ics_exists_in_tables($conn, $code, gso_par_ics_source_tables($conn))) {
                     $code = gso_next_par_ics_number_value($code);
                 }
             } else {
-                $code = gso_generate_next_par_ics_number($conn, $rowCategory, $year, gso_par_ics_source_tables(true));
+                $code = gso_generate_next_par_ics_number($conn, $rowCategory, $year, gso_par_ics_source_tables($conn));
             }
             $parIcsCodeByAccountability[$key] = $code;
             $lastParIcsCodeByCategory[$rowCategory] = $code;
@@ -15519,7 +15538,7 @@ if (isset($_POST['generate_par_ics_codes_batch'])) {
         $codes = [];
         $codeByGroup = [];
         $lastCodeByCategory = [];
-        $sourceTables = gso_par_ics_source_tables(true);
+        $sourceTables = gso_par_ics_source_tables($conn);
         foreach ($rows as $rowIndex => $row) {
             if (!is_array($row) || !empty($row['skip'])) {
                 $codes[] = '';
@@ -15563,7 +15582,7 @@ if (isset($_POST['generate_par_ics_code'])) {
         return false;
     }
     try {
-        $code = gso_generate_next_par_ics_number($conn, $category, $yearAcquired, gso_par_ics_source_tables(true));
+        $code = gso_generate_next_par_ics_number($conn, $category, $yearAcquired, gso_par_ics_source_tables($conn));
         echo json_encode(['status'=>200,'code'=>$code]);
     } catch (Throwable $e) {
         echo json_encode(['status'=>500,'error'=>'Failed to generate PAR/ICS No.']);
@@ -16590,6 +16609,127 @@ if (isset($_POST['update_new_purchase_item'])) {
 
     echo json_encode(['status' => 200, 'message' => 'Item updated successfully.']);
     return;
+}
+
+// Query helpers shared by the DataTable endpoint and read-only regression checks.
+function gso_np_summary_group_key(string $alias = 'np'): string {
+    return "CASE WHEN TRIM(COALESCE($alias.purchase_order, '')) = '' THEN CONCAT('ID:', $alias.id)
+        ELSE CONCAT('PO:', UPPER(TRIM($alias.purchase_order))) END";
+}
+
+function gso_np_summary_query(mysqli $conn, string $sql, array $params = []): array {
+    $stmt = $conn->prepare($sql);
+    if (!$stmt) { throw new RuntimeException('Unable to prepare purchase summary.'); }
+    try {
+        if ($params) { $stmt->bind_param(str_repeat('s', count($params)), ...$params); }
+        if (!$stmt->execute()) { throw new RuntimeException('Unable to load purchase summary.'); }
+        return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    } finally {
+        $stmt->close();
+    }
+}
+
+/** Resolve departments only for purchases in the requested groups. */
+function gso_np_summary_departments(mysqli $conn, ?array $groupKeys = null): array {
+    if ($groupKeys === []) { return []; }
+    $departments = gso_np_summary_query($conn, 'SELECT dept_id, department_code, department_name FROM department');
+    $byId = [];
+    $byCode = [];
+    foreach ($departments as $department) {
+        $byId[(string)$department['dept_id']] = $department;
+        $byCode[(string)$department['department_code']] = $department;
+    }
+    $key = gso_np_summary_group_key();
+    $where = $groupKeys === null ? '' : ' WHERE ' . $key . ' IN (' . implode(',', array_fill(0, count($groupKeys), '?')) . ')';
+    // Group histories before joining so this also works efficiently without history indexes.
+    $activeHistory = 'SELECT par_number, MAX(dept_id) AS dept_id FROM new_purchase_history WHERE status = 1 GROUP BY par_number';
+    $rows = gso_np_summary_query($conn, "SELECT $key AS group_key, COALESCE(hp.dept_id, hn.dept_id) AS dept_id
+        FROM new_purchase np
+        LEFT JOIN ($activeHistory) hp ON hp.par_number = np.property_number
+        LEFT JOIN ($activeHistory) hn ON hn.par_number = CONCAT('NPID:', np.id)$where", $groupKeys ?? []);
+    $groups = [];
+    foreach ($rows as $row) {
+        $groupKey = $row['group_key'];
+        $raw = (string)($row['dept_id'] ?? '');
+        $department = $byId[$raw] ?? $byCode[$raw] ?? null;
+        $code = (string)($department['department_code'] ?? $raw);
+        $name = (string)($department['department_name'] ?? '');
+        if (!isset($groups[$groupKey])) { $groups[$groupKey] = ['department_code' => '', 'department_name' => '']; }
+        if (strcasecmp($code, $groups[$groupKey]['department_code']) > 0) { $groups[$groupKey]['department_code'] = $code; }
+        if (strcasecmp($name, $groups[$groupKey]['department_name']) > 0) { $groups[$groupKey]['department_name'] = $name; }
+    }
+    return $groups;
+}
+
+function gso_np_summary_response(mysqli $conn, array $request): array {
+    $draw = max(0, (int)($request['draw'] ?? 0));
+    $start = max(0, (int)($request['start'] ?? 0));
+    $length = max(1, min(100, (int)($request['length'] ?? 10)));
+    $search = trim((string)($request['search']['value'] ?? ''));
+    $key = gso_np_summary_group_key();
+    $base = "SELECT $key AS group_key, MIN(np.id) AS row_id,
+        MAX(NULLIF(TRIM(np.purchase_order), '')) AS purchase_order,
+        MAX(np.fund) AS fund, MAX(np.purchase_request) AS purchase_request,
+        MAX(np.obr_number) AS obr_number, MAX(np.supplier) AS supplier,
+        MAX(np.par_ics_number) AS par_ics_number, SUM(COALESCE(np.unit_value, 0)) AS total_amount,
+        MAX(np.created_at) AS created_at FROM new_purchase np GROUP BY $key";
+    $total = gso_np_summary_query($conn, "SELECT COUNT(*) AS total FROM (SELECT $key FROM new_purchase np GROUP BY $key) groups_total")[0]['total'];
+    $departmentGroups = null;
+    $where = [];
+    $params = [];
+    if ($search !== '') {
+        $departmentNames = array_column(gso_np_summary_query($conn, 'SELECT department_name FROM department'), 'department_name');
+        $departmentNames[] = '-';
+        $findText = function_exists('mb_stripos') ? 'mb_stripos' : 'stripos';
+        preg_match_all('/"([^"]+)"|(\S+)/u', $search, $tokens, PREG_SET_ORDER);
+        $terms = array_map(function ($token) { return $token[1] !== '' ? $token[1] : $token[2]; }, $tokens);
+        foreach (array_slice($terms, 0, 10) as $term) {
+            $like = '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $term) . '%';
+            $matches = [];
+            foreach ($departmentNames as $name) {
+                if ($findText((string)$name, $term) === false) { continue; }
+                $departmentGroups ??= gso_np_summary_departments($conn);
+                foreach ($departmentGroups as $groupKey => $department) {
+                    $displayName = $department['department_name'] !== '' ? $department['department_name'] : '-';
+                    if ($findText($displayName, $term) !== false) { $matches[] = $groupKey; }
+                }
+                break;
+            }
+            $parts = [];
+            foreach (["COALESCE(NULLIF(TRIM(purchase_order), ''), 'NULL')", "COALESCE(NULLIF(TRIM(purchase_request), ''), 'NULL')",
+                "COALESCE(NULLIF(TRIM(obr_number), ''), 'NULL')", "COALESCE(NULLIF(TRIM(supplier), ''), '-')",
+                "CONCAT('₱ ', FORMAT(total_amount, 2))", 'CAST(total_amount AS CHAR)'] as $column) {
+                $parts[] = "$column LIKE ? ESCAPE '!'";
+                $params[] = $like;
+            }
+            if ($matches) {
+                $parts[] = 'group_key IN (' . implode(',', array_fill(0, count($matches), '?')) . ')';
+                $params = array_merge($params, $matches);
+            }
+            $where[] = '(' . implode(' OR ', $parts) . ')';
+        }
+    }
+    $whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+    $filtered = $where ? gso_np_summary_query($conn, "SELECT COUNT(*) AS total FROM ($base) summary$whereSql", $params)[0]['total'] : $total;
+    if (!empty($request['select_all'])) {
+        $rows = gso_np_summary_query($conn, "SELECT row_id, purchase_order FROM ($base) summary$whereSql", $params);
+    } else {
+        $rows = gso_np_summary_query($conn, "SELECT * FROM ($base) summary$whereSql ORDER BY created_at DESC, row_id DESC LIMIT $length OFFSET $start", $params);
+        if ($departmentGroups === null) {
+            $departmentGroups = gso_np_summary_departments($conn, array_column($rows, 'group_key'));
+        }
+        foreach ($rows as &$row) {
+            $row = array_merge($row, $departmentGroups[$row['group_key']] ?? ['department_code' => '', 'department_name' => '']);
+            $row['row_id'] = (int)$row['row_id'];
+            $row['total_amount'] = (float)$row['total_amount'];
+            foreach (['purchase_order', 'fund', 'purchase_request', 'obr_number', 'supplier', 'par_ics_number', 'created_at'] as $column) {
+                $row[$column] = (string)($row[$column] ?? '');
+            }
+            unset($row['group_key']);
+        }
+        unset($row);
+    }
+    return ['draw' => $draw, 'recordsTotal' => (int)$total, 'recordsFiltered' => (int)$filtered, 'data' => $rows];
 }
 
 if (!function_exists('gso_new_purchase_summary_rows')) {
