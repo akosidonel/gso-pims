@@ -1939,6 +1939,7 @@ if (!function_exists('gso_new_purchase_group_modal_items')) {
                     'description' => (string)($row['description'] ?? ''),
                     'property_number' => '',
                     'par_ics_number' => (string)($row['par_ics_number'] ?? ''),
+                    'date_aquired' => (string)($row['date_aquired'] ?? ''),
                     'unit_value' => (string)($row['unit_value'] ?? ''),
                     'account_code' => (string)($row['account_code'] ?? ''),
                     'remarks' => (string)($row['remarks'] ?? ''),
@@ -9145,6 +9146,16 @@ if (isset($_POST['delete_new_purchase_group_set'])) {
     }
 }
 
+function gso_item_set_post_data(array $post): ?array {
+    if (!array_key_exists('item_set_data', $post)) {
+        return $post;
+    }
+
+    $encoded = $post['item_set_data'];
+    $data = is_string($encoded) ? json_decode($encoded, true, 8) : null;
+    return is_array($data) && $data && !array_is_list($data) ? $data : null;
+}
+
 if (isset($_POST['update_new_purchase_group'])) {
     header('Content-Type: application/json; charset=utf-8');
 
@@ -9152,6 +9163,12 @@ if (isset($_POST['update_new_purchase_group'])) {
         echo json_encode(['status' => 401, 'message' => 'Unauthorized.']);
         return false;
     }
+
+    $itemSetData = gso_item_set_post_data($_POST);
+    if ($itemSetData === null) {
+        return json_response(422, 'Invalid item set data. Please try again.');
+    }
+    $_POST = $itemSetData;
 
     $sourceContext = trim((string)($_POST['source_context'] ?? ''));
     $fundInventoryKey = trim((string)($_POST['fund_inventory_key'] ?? ''));
@@ -9647,11 +9664,11 @@ if (isset($_POST['update_new_purchase_group'])) {
     $currentParIcsByAccountability = [];
     $claimedCurrentParIcsCodes = [];
     $lastGeneratedParIcsByCategory = [];
-    $selectedParIcsYearKey = gso_normalize_par_ics_year_key($year);
+    $selectedParIcsYearKey = substr(gso_normalize_par_ics_year_key($year), 0, 4);
     foreach ($currentRows as $row) {
         $rowCategory = $normalizeCategory($row['category'] ?? '');
         $rowParIcs = strtoupper(trim((string)($row['par_ics_number'] ?? '')));
-        $rowYearKey = gso_normalize_par_ics_year_key($row['date_aquired'] ?? $year);
+        $rowYearKey = substr(gso_normalize_par_ics_year_key($row['date_aquired'] ?? $year), 0, 4);
         $rowAccountabilityKey = $rowCategory . '|' . trim((string)($row['department_code'] ?? '')) . '|' . (string)(int)($row['emp_id'] ?? 0);
         if (
             $rowCategory !== ''
@@ -9891,7 +9908,6 @@ if (isset($_POST['update_new_purchase_group'])) {
             if ($employeeId > 0 && !gso_employee_belongs_to_department($conn, $employeeId, $setDepartmentCode)) {
                 throw new RuntimeException('The selected end user does not belong to the department for one of the sets.');
             }
-            $parIcsNumber = $getParIcsForAccountability($category, $setDepartmentCode, $employeeId);
             $accountabilityKey = $category . '|' . $setDepartmentCode . '|' . $employeeId;
             $existingReference = trim((string)($currentRow['reference_number'] ?? ''));
             $accountabilityChanged = $currentRow && (
@@ -9899,6 +9915,11 @@ if (isset($_POST['update_new_purchase_group'])) {
                 || (int)($currentRow['emp_id'] ?? 0) !== $employeeId
                 || strtoupper(trim((string)($currentRow['category'] ?? ''))) !== $category
             );
+            $existingParIcs = trim((string)($currentRow['par_ics_number'] ?? ''));
+            $oldParIcsYearKey = substr(gso_normalize_par_ics_year_key($oldYear ?: $year), 0, 4);
+            $parIcsNumber = !$accountabilityChanged && $existingParIcs !== '' && $oldParIcsYearKey === $selectedParIcsYearKey
+                ? $existingParIcs
+                : $getParIcsForAccountability($category, $setDepartmentCode, $employeeId);
             if (!$accountabilityChanged && $existingReference !== '') {
                 $referenceNumberForSet = $existingReference;
                 $updateReferenceByAccountability[$accountabilityKey] = $existingReference;
@@ -10293,6 +10314,12 @@ if (isset($_POST['update_new_purchase_group'])) {
 }
 
 if (isset($_POST['save_item'])) {
+    $itemSetData = gso_item_set_post_data($_POST);
+    if ($itemSetData === null) {
+        return json_response(422, 'Invalid item set data. Please try again.');
+    }
+    $_POST = $itemSetData;
+
     // ---- Idempotency & duplicate prevention start ----
     $submissionToken = isset($_POST['submission_token']) ? $_POST['submission_token'] : '';
     if(!isset($_SESSION['form_tokens']['add_item'][$submissionToken])) {
@@ -15537,6 +15564,7 @@ if (isset($_POST['generate_par_ics_codes_batch'])) {
     try {
         $codes = [];
         $codeByGroup = [];
+        $firstCodeByCategory = [];
         $lastCodeByCategory = [];
         $sourceTables = gso_par_ics_source_tables($conn);
         foreach ($rows as $rowIndex => $row) {
@@ -15546,22 +15574,24 @@ if (isset($_POST['generate_par_ics_codes_batch'])) {
             }
             $category = strtoupper(trim((string)($row['category'] ?? '')));
             $group = trim((string)($row['group'] ?? ''));
-            if (!in_array($category, ['PAR', 'ICS'], true) || $group === '') {
+            if (!in_array($category, ['PAR', 'ICS'], true)) {
                 $codes[] = '';
                 continue;
             }
             $groupKey = $category . '|' . $group;
             if (!isset($codeByGroup[$groupKey])) {
-                if (isset($lastCodeByCategory[$category])) {
-                    $code = gso_next_par_ics_number_value($lastCodeByCategory[$category]);
-                    while (gso_par_ics_exists_in_tables($conn, $code, $sourceTables)) {
-                        $code = gso_next_par_ics_number_value($code);
+                $firstCodeByCategory[$category] ??= gso_generate_next_par_ics_number($conn, $category, $yearAcquired, $sourceTables);
+                $code = $firstCodeByCategory[$category];
+                if ($group !== '') {
+                    if (isset($lastCodeByCategory[$category])) {
+                        $code = gso_next_par_ics_number_value($lastCodeByCategory[$category]);
+                        while (gso_par_ics_exists_in_tables($conn, $code, $sourceTables)) {
+                            $code = gso_next_par_ics_number_value($code);
+                        }
                     }
-                } else {
-                    $code = gso_generate_next_par_ics_number($conn, $category, $yearAcquired, $sourceTables);
+                    $lastCodeByCategory[$category] = $code;
                 }
                 $codeByGroup[$groupKey] = $code;
-                $lastCodeByCategory[$category] = $code;
             }
             $codes[] = $codeByGroup[$groupKey];
         }

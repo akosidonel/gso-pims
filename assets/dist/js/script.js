@@ -4257,15 +4257,17 @@ $(function(){
       }
     }
 
-    function npDetailSetParIcs(itemId, value) {
+    function npDetailSetParIcs(itemId, value, previewOnly) {
       var $card = $('#editNpItemRows .item-set-card[data-item-id="' + itemId + '"]');
       var code = String(value || '').trim();
+      $card.find('.edit-np-par-ics-preview').val(code);
+      if (previewOnly) { return; }
+
       var item = npDetailFindItem(itemId);
       if (item) {
         item.par_ics_number = code;
       }
       $card.find('.edit-np-par-ics-value').val(code);
-      $card.find('.edit-np-par-ics-preview').val(code);
     }
 
     function npDetailRefreshParIcsNumbers() {
@@ -4281,37 +4283,23 @@ $(function(){
       if (!npDetailState.items.length) { return; }
 
       var selectedYear = npDetailGetYear($('#edit_np_year').val());
-      var claimedCodes = {};
-      var preservedByGroup = {};
+      var savedByGroup = {};
+      var savedByCategory = {};
       var cards = $('#editNpItemRows .item-set-card').toArray();
       var requestRows = [];
       var itemIds = [];
 
-      cards.forEach(function (card) {
-        var $card = $(card);
-        var itemId = String($card.data('itemId') || '');
-        var item = npDetailFindItem(itemId);
-        if (!item) { return; }
-        var category = String($card.find('.edit-np-item-category').val() || '').trim().toUpperCase();
-        var department = String(item.dept || npDetailCurrentDeptCode()).trim();
-        var employee = String(item.emp_id || '').trim();
-        if (employee.toLowerCase() === 'add_new_emp') {
-          var $employeeRow = $('#editNpItemRows .edit-np-set-accountability[data-item-id="' + itemId + '"]');
-          var employeeName = npDetailState.useMultipleEndUsers
-            ? String($employeeRow.find('.edit-np-emp-new-name').val() || '').trim().toUpperCase()
-            : String($('#edit_np_new_emp').val() || '').trim().toUpperCase();
-          employee += '|' + employeeName;
-        }
-        var group = department && employee ? department + '|' + employee : '';
-        var groupKey = category + '|' + group;
-        var originalCode = String(item.original_par_ics_number || '').trim().toUpperCase();
-        var accountabilityUnchanged = category === String(item.original_category || '').trim().toUpperCase()
-          && department === String(item.original_dept || '').trim()
-          && String(item.emp_id || '').trim() === String(item.original_emp_id || '').trim()
-          && npDetailGetYear(item.original_year || '') === selectedYear;
-        if (accountabilityUnchanged && originalCode && !claimedCodes[originalCode]) {
-          preservedByGroup[groupKey] = originalCode;
-          claimedCodes[originalCode] = true;
+      npDetailState.items.forEach(function (item) {
+        var category = item.original_category;
+        var code = item.original_par_ics_number;
+        if (!category || !code || item.original_year !== selectedYear) { return; }
+
+        var key = category + '|' + item.original_dept + '|' + (item.original_emp_id || '0');
+        if (!savedByGroup[key]) { savedByGroup[key] = code; }
+        if (savedByCategory[category] === undefined) {
+          savedByCategory[category] = code;
+        } else if (savedByCategory[category] !== code) {
+          savedByCategory[category] = '';
         }
       });
 
@@ -4333,13 +4321,18 @@ $(function(){
           employee += '|' + employeeName;
         }
         var group = department && employee ? department + '|' + employee : '';
-        var preservedCode = preservedByGroup[category + '|' + group] || '';
+        var originalAssignment = item && category === item.original_category && selectedYear === item.original_year
+          && department === item.original_dept && (employee || '0') === (item.original_emp_id || '0');
+        var savedCode = (originalAssignment && item.original_par_ics_number)
+          || (group && savedByGroup[category + '|' + group]) || '';
+        var incompletePreview = !group && !savedCode ? savedByCategory[category] : '';
         itemIds.push(itemId);
-        requestRows.push({ category: category, group: group, skip: preservedCode ? 1 : 0 });
-        npDetailSetParIcs(itemId, preservedCode);
+        requestRows.push({ category: category, group: group, skip: savedCode || incompletePreview || !category ? 1 : 0 });
+        npDetailSetParIcs(itemId, savedCode);
+        if (incompletePreview) { npDetailSetParIcs(itemId, incompletePreview, true); }
       });
 
-      if (!requestRows.some(function (row) { return !row.skip && row.category && row.group; })) { return; }
+      if (!requestRows.some(function (row) { return !row.skip; })) { return; }
 
       $.ajax({
         url: '../auth/auth.php',
@@ -4356,7 +4349,7 @@ $(function(){
           var codes = resp && Number(resp.status) === 200 && Array.isArray(resp.codes) ? resp.codes : [];
           $.each(itemIds, function (index, itemId) {
             if (!requestRows[index].skip) {
-              npDetailSetParIcs(itemId, String(codes[index] || '').trim().toUpperCase());
+              npDetailSetParIcs(itemId, String(codes[index] || '').trim().toUpperCase(), !requestRows[index].group);
             }
           });
         }
@@ -5167,7 +5160,7 @@ $(function(){
 
       npDetailState.group = group;
       npDetailState.items = $.map(items, function (item) {
-        var originalYear = npDetailGetYear(group.year || '');
+        var originalYear = npDetailGetYear(item.date_aquired || group.year || '');
         var originalFund = npDetailNormalizeFund(group.fund || '');
         var originalCategory = String(item.category || group.category || '').trim().toUpperCase();
         var originalDept = String(item.department_code || group.department_code || '').trim();
@@ -5200,7 +5193,7 @@ $(function(){
           original_category: originalCategory,
           original_dept: originalDept,
           original_emp_id: String(item.emp_id || ''),
-          original_par_ics_number: String(item.par_ics_number || ''),
+          original_par_ics_number: String(item.par_ics_number || '').trim(),
           department_code: originalDept,
           department_name: String(item.department_name || group.department_name || ''),
           year: originalYear,
@@ -6137,9 +6130,7 @@ $(function(){
             url: '../auth/auth.php',
             type: 'POST',
             cache: false,
-            data: formData,
-            processData: false,
-            contentType: false,
+            data: buildItemSetSaveData(formData, 'update_new_purchase_group'),
             dataType: 'json',
             success: function (resp) {
               if (!resp || Number(resp.status) !== 200) {
@@ -9080,6 +9071,7 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
   var propertyNumberRequest = null;
   var propertyNumberRevision = 0;
   var debParIcsNum = null;
+  var parIcsPreviewRevision = 0;
   var debQuantityRender = null;
   var lastRenderedSetCount = 1;
 
@@ -10292,28 +10284,19 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
 
   function updateParIcsNumbers() {
     var selectedYear = String($('#year').val() || '').trim().toUpperCase();
-    var reqId = Date.now() + Math.random();
-    updateParIcsNumbers.lastReqId = reqId;
+    var requestId = ++parIcsPreviewRevision;
     var messages = [];
     var requestRows = $('#itemSetRows .item-set-card').toArray().map(function(row, index){
       var $row = $(row);
       var isManual = $row.find('.js-item-manual-par-ics').is(':checked');
       var category = String($row.find('.js-item-category').val() || '').trim().toUpperCase();
       var group = getSetAccountabilityKey(index + 1);
-      if (!category) {
-        messages[index] = 'Select a category to generate a PAR/ICS No.';
-      } else if (!group) {
-        messages[index] = getSetDepartment(index + 1)
-          ? 'Select an end user to generate a PAR/ICS No.'
-          : 'Select a department to generate a PAR/ICS No.';
-      }
-      return { category: category, group: group, skip: isManual || !category || !group ? 1 : 0 };
+      messages[index] = category ? 'Generating PAR/ICS No...' : 'Select a category to generate a PAR/ICS No.';
+      return { category: category, group: group, skip: isManual || !category ? 1 : 0 };
     });
 
-    if (!requestRows.some(function(row){ return !row.skip; })) {
-      applyParIcsPreview([], messages);
-      return;
-    }
+    applyParIcsPreview([], messages);
+    if (!requestRows.some(function(row){ return !row.skip; })) { return; }
 
     function showError(message){
       requestRows.forEach(function(row, index){
@@ -10332,7 +10315,7 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
         rows: JSON.stringify(requestRows)
       },
       success: function(res){
-        if (reqId !== updateParIcsNumbers.lastReqId) { return; }
+        if (requestId !== parIcsPreviewRevision) { return; }
         if (res && Number(res.status) === 200 && Array.isArray(res.codes)) {
           applyParIcsPreview(res.codes, messages);
         } else {
@@ -10340,7 +10323,7 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
         }
       },
       error: function(){
-        if (reqId !== updateParIcsNumbers.lastReqId) { return; }
+        if (requestId !== parIcsPreviewRevision) { return; }
         showError('Unable to load PAR/ICS No. Please try again.');
       }
     });
@@ -10353,8 +10336,9 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
   }
 
   function scheduleUpdateParIcsNumber(){
+    parIcsPreviewRevision++;
     clearTimeout(debParIcsNum);
-    debParIcsNum = setTimeout(function(){ updateParIcsNumbers(); }, 300);
+    debParIcsNum = setTimeout(updateParIcsNumbers, 150);
   }
 
   function findDeptCodeByExactName(name) {
@@ -11070,6 +11054,31 @@ window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
   };
 })();
 
+// Keep large item sets within PHP request field limits.
+function buildItemSetSaveData(formData, action) {
+  var fields = Object.create(null);
+  formData.forEach(function (value, name) {
+    if (name === action) { return; }
+    var keys = name.replace(/\]/g, '').split('[');
+    var field = keys.pop();
+    var target = fields;
+    keys.forEach(function (key, index) {
+      var next = index + 1 < keys.length ? keys[index + 1] : field;
+      target[key] = target[key] || (next === '' ? [] : Object.create(null));
+      target = target[key];
+    });
+    if (field === '') {
+      target.push(value);
+    } else {
+      target[field] = value;
+    }
+  });
+
+  var data = { item_set_data: JSON.stringify(fields) };
+  data[action] = 1;
+  return data;
+}
+
 //par general fund
 function collectAddItemPrintCategories() {
   var state = { hasPar: false, hasIcs: false };
@@ -11244,10 +11253,8 @@ $(document).on('submit','#addItem',function(e){//to save p.a.r general fund info
   var fd = new FormData(this);
   // Include the displayed year even when it is locked for new purchases.
   fd.set('year', String($('#year').val() || ''));
-  fd.append("save_item",true);
-  // ensure token present
   var tokenField = document.getElementById('add_item_submission_token');
-  if(tokenField){ fd.append('submission_token', tokenField.value); }
+  if(tokenField){ fd.set('submission_token', tokenField.value); }
 
   // Per-set accountability: explicitly sync the dynamic controls into FormData.
   var isMultiEndUser = $('#multipleEndUserCheckBox').is(':checked');
@@ -11413,17 +11420,10 @@ $(document).on('submit','#addItem',function(e){//to save p.a.r general fund info
   $.ajax({
     type: "POST",
     url: "../auth/auth.php",
-    data: fd,
-    processData: false,
-    contentType: false,
-    success: function(response){
-      var res;
-      try { res = jQuery.parseJSON(response || '{}'); }
-      catch(e){
-        Swal.fire({ icon:'error', title:'Unexpected response', text:'The server returned an invalid response. Please try again.' });
-        setTimeout(function(){ location.reload(); }, 1500);
-        return;
-      }
+    data: buildItemSetSaveData(fd, 'save_item'),
+    dataType: 'json',
+    success: function(res){
+      res = res || {};
       if(res.status == 200){
         // Print only when the backend explicitly requests it (NEW purchases).
         try {
@@ -11503,9 +11503,9 @@ $(document).on('submit','#addItem',function(e){//to save p.a.r general fund info
         setTimeout(function(){ location.reload(); }, 1500);
       }
     },
-    error: function(xhr, status){
-      Swal.fire({ icon:'error', title:'Network error', text:'Please check your connection. If unsure whether saved, the system prevented duplicate.'});
-      setTimeout(function(){ location.reload(); }, 2000);
+    error: function(){
+      closeAddItemPrintWindows(printWins);
+      Swal.fire({ icon:'error', title:'Unable to confirm the save', text:'Please try again.' });
     },
     complete: function(){
       var $btn = $('#addItemSubmitBtn');
