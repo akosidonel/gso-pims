@@ -9148,19 +9148,6 @@ if (isset($_POST['delete_new_purchase_group_set'])) {
     }
 }
 
-<<<<<<< HEAD
-// Both item forms send repeated fields together to avoid PHP truncating large requests.
-if (isset($_POST['item_rows_json']) && (isset($_POST['save_item']) || isset($_POST['update_new_purchase_group']))) {
-    $itemRows = json_decode((string)$_POST['item_rows_json'], true);
-    $expectedSets = (int)($_POST['set_count'] ?? $_POST['quantity'] ?? 0);
-    if (!is_array($itemRows) || $expectedSets < 1 || array_filter($itemRows, 'is_array') !== $itemRows
-        || count($itemRows['item_quantity'] ?? []) !== $expectedSets) {
-        echo json_encode(['status' => 422, 'message' => 'Invalid item data. Please reload and try again.']);
-        return false;
-    }
-    $_POST += $itemRows;
-    unset($itemRows, $_POST['item_rows_json']);
-=======
 function gso_item_set_post_data(array $post): ?array {
     if (!array_key_exists('item_set_data', $post)) {
         return $post;
@@ -9168,8 +9155,12 @@ function gso_item_set_post_data(array $post): ?array {
 
     $encoded = $post['item_set_data'];
     $data = is_string($encoded) ? json_decode($encoded, true, 8) : null;
-    return is_array($data) && $data && !array_is_list($data) ? $data : null;
->>>>>>> ba8683306ba5423296e3a52c639c9380c9398f2a
+    $expectedSets = (int)($data['set_count'] ?? $data['quantity'] ?? 0);
+    if ($expectedSets < 1 || !is_array($data['item_quantity'] ?? null)
+        || count($data['item_quantity']) !== $expectedSets) {
+        return null;
+    }
+    return $data;
 }
 
 if (isset($_POST['update_new_purchase_group'])) {

@@ -1,28 +1,3 @@
-// Keep repeated fields below PHP's max_input_vars while preserving PHP array keys.
-function packItemForm(formData) {
-  var request = new FormData();
-  var rows = Object.create(null);
-  formData.forEach(function (value, name) {
-    var field = name.match(/^(\w+)\[([^\]]*)\](?:\[([^\]]+)\])?$/);
-    if (!field) {
-      request.append(name, value);
-      return;
-    }
-    var key = field[1], set = field[2], copy = field[3];
-    if (!rows[key]) { rows[key] = set === '' ? [] : Object.create(null); }
-    if (set === '') {
-      rows[key].push(value);
-    } else if (copy) {
-      if (!rows[key][set]) { rows[key][set] = Object.create(null); }
-      rows[key][set][copy] = value;
-    } else {
-      rows[key][set] = value;
-    }
-  });
-  request.set('item_rows_json', JSON.stringify(rows));
-  return request;
-}
-
 // Global helper: update fund badge text and classes
 window.updateFundBadge = function(fundVal, badgeSelector){
   var $badge = (badgeSelector instanceof jQuery) ? badgeSelector : $(badgeSelector || '#fundIndicator');
@@ -6154,13 +6129,7 @@ $(function(){
             url: '../auth/auth.php',
             type: 'POST',
             cache: false,
-<<<<<<< HEAD
-            data: packItemForm(formData),
-            processData: false,
-            contentType: false,
-=======
             data: buildItemSetSaveData(formData, 'update_new_purchase_group'),
->>>>>>> ba8683306ba5423296e3a52c639c9380c9398f2a
             dataType: 'json',
             success: function (resp) {
               if (!resp || Number(resp.status) !== 200) {
@@ -11450,24 +11419,10 @@ $(document).on('submit','#addItem',function(e){//to save p.a.r general fund info
   $.ajax({
     type: "POST",
     url: "../auth/auth.php",
-<<<<<<< HEAD
-    data: packItemForm(fd),
-    processData: false,
-    contentType: false,
-    success: function(response){
-      var res;
-      try { res = jQuery.parseJSON(response || '{}'); }
-      catch(e){
-        Swal.fire({ icon:'error', title:'Unexpected response', text:'The server returned an invalid response. Please try again.' });
-        setTimeout(function(){ location.reload(); }, 1500);
-        return;
-      }
-=======
     data: buildItemSetSaveData(fd, 'save_item'),
     dataType: 'json',
     success: function(res){
       res = res || {};
->>>>>>> ba8683306ba5423296e3a52c639c9380c9398f2a
       if(res.status == 200){
         // Print only when the backend explicitly requests it (NEW purchases).
         try {
