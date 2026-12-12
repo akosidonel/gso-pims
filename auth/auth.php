@@ -3,6 +3,8 @@ if (defined('GSO_NP_SUMMARY_LIB_ONLY')) {
     return;
 }
 
+const GSO_MAX_ITEM_SETS = 300;
+
 require_once __DIR__ . '/../config/session_bootstrap.php';
 gso_start_secure_session();
 // Read-only metrics and previews must not block other requests from this session.
@@ -6548,7 +6550,7 @@ if (isset($_POST['generate_property_numbers_batch'])) {
     $year = trim((string)($_POST['year'] ?? ''));
     $fund = trim((string)($_POST['fund'] ?? ''));
     $rows = json_decode((string)($_POST['rows'] ?? '[]'), true);
-    if ($year === '' || $fund === '' || !is_array($rows) || count($rows) > 100) {
+    if ($year === '' || $fund === '' || !is_array($rows) || count($rows) > GSO_MAX_ITEM_SETS) {
         echo json_encode(['success' => false, 'error' => 'Invalid property-number request.']);
         return false;
     }
@@ -9145,6 +9147,19 @@ if (isset($_POST['delete_new_purchase_group_set'])) {
     }
 }
 
+// Both item forms send repeated fields together to avoid PHP truncating large requests.
+if (isset($_POST['item_rows_json']) && (isset($_POST['save_item']) || isset($_POST['update_new_purchase_group']))) {
+    $itemRows = json_decode((string)$_POST['item_rows_json'], true);
+    $expectedSets = (int)($_POST['set_count'] ?? $_POST['quantity'] ?? 0);
+    if (!is_array($itemRows) || $expectedSets < 1 || array_filter($itemRows, 'is_array') !== $itemRows
+        || count($itemRows['item_quantity'] ?? []) !== $expectedSets) {
+        echo json_encode(['status' => 422, 'message' => 'Invalid item data. Please reload and try again.']);
+        return false;
+    }
+    $_POST += $itemRows;
+    unset($itemRows, $_POST['item_rows_json']);
+}
+
 if (isset($_POST['update_new_purchase_group'])) {
     header('Content-Type: application/json; charset=utf-8');
 
@@ -9500,6 +9515,15 @@ if (isset($_POST['update_new_purchase_group'])) {
         foreach (array_keys($currentById) as $fallbackId) {
             $setKeys[] = (string)$fallbackId;
         }
+    }
+
+    if (count($setKeys) > GSO_MAX_ITEM_SETS) {
+        echo json_encode(['status' => 422, 'message' => 'Maximum ' . GSO_MAX_ITEM_SETS . ' item sets per submission.']);
+        return false;
+    }
+    if (isset($_POST['set_count']) && (int)$_POST['set_count'] !== count($setKeys)) {
+        echo json_encode(['status' => 422, 'message' => 'Incomplete set data. Please reload and try again.']);
+        return false;
     }
 
     $fund = strtoupper(trim((string)($_POST['fund'] ?? '')));
@@ -10351,8 +10375,8 @@ if (isset($_POST['save_item'])) {
     // Quantity (bulk rows)
     $quantity = isset($_POST['quantity']) ? (int)$_POST['quantity'] : 1;
     if ($quantity < 1) { $quantity = 1; }
-    if ($quantity > 100) {
-        echo json_encode(['status' => 422, 'message' => 'A maximum of 100 item sets is allowed per submission.']);
+    if ($quantity > GSO_MAX_ITEM_SETS) {
+        echo json_encode(['status' => 422, 'message' => 'Maximum ' . GSO_MAX_ITEM_SETS . ' item sets per submission.']);
         return false;
     }
 
@@ -15529,7 +15553,7 @@ if (isset($_POST['generate_par_ics_codes_batch'])) {
 
     $yearAcquired = trim((string)($_POST['year'] ?? ''));
     $rows = json_decode((string)($_POST['rows'] ?? '[]'), true);
-    if (!is_array($rows) || count($rows) > 100) {
+    if (!is_array($rows) || count($rows) > GSO_MAX_ITEM_SETS) {
         echo json_encode(['status' => 422, 'error' => 'Invalid PAR/ICS preview request.']);
         return false;
     }

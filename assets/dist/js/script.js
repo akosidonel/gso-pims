@@ -1,3 +1,27 @@
+// Keep repeated fields below PHP's max_input_vars while preserving PHP array keys.
+function packItemForm(formData) {
+  var request = new FormData();
+  var rows = Object.create(null);
+  formData.forEach(function (value, name) {
+    var field = name.match(/^(\w+)\[([^\]]*)\](?:\[([^\]]+)\])?$/);
+    if (!field) {
+      request.append(name, value);
+      return;
+    }
+    var key = field[1], set = field[2], copy = field[3];
+    if (!rows[key]) { rows[key] = set === '' ? [] : Object.create(null); }
+    if (set === '') {
+      rows[key].push(value);
+    } else if (copy) {
+      if (!rows[key][set]) { rows[key][set] = Object.create(null); }
+      rows[key][set][copy] = value;
+    } else {
+      rows[key][set] = value;
+    }
+  });
+  request.set('item_rows_json', JSON.stringify(rows));
+  return request;
+}
 
 // Global helper: update fund badge text and classes
 window.updateFundBadge = function(fundVal, badgeSelector){
@@ -3726,7 +3750,7 @@ $(function(){
     function npDetailNormalizeSetCount(value) {
       var count = parseInt(value, 10) || 1;
       if (count < 1) { count = 1; }
-      if (count > 100) { count = 100; }
+      count = Math.min(count, Number($('#edit_np_set_count').attr('max')));
       return count;
     }
 
@@ -6137,7 +6161,7 @@ $(function(){
             url: '../auth/auth.php',
             type: 'POST',
             cache: false,
-            data: formData,
+            data: packItemForm(formData),
             processData: false,
             contentType: false,
             dataType: 'json',
@@ -9066,7 +9090,7 @@ window.GSO.AddItemBundle = window.GSO.AddItemBundle || (function(){
 window.GSO = window.GSO || {};
 window.GSO.AddItemPage = window.GSO.AddItemPage || (function(){
   var inited = false;
-  var MAX_ITEM_SETS = 100;
+  var MAX_ITEM_SETS = Number($('#quantity').attr('max'));
   var QUANTITY_RENDER_DELAY_MS = 120;
 
   var employeeOptionsByDept = {};
@@ -11413,7 +11437,7 @@ $(document).on('submit','#addItem',function(e){//to save p.a.r general fund info
   $.ajax({
     type: "POST",
     url: "../auth/auth.php",
-    data: fd,
+    data: packItemForm(fd),
     processData: false,
     contentType: false,
     success: function(response){

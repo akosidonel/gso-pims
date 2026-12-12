@@ -323,8 +323,8 @@ if(!isset($_SESSION['alogin'])){
                 <div class="d-flex justify-content-between align-items-center flex-wrap" style="gap:0.75rem;">
                   <h3 class="card-title mb-0"><i class="fas fa-file-alt"></i>&nbsp; Item Information</h3>
                   <div class="form-group mb-0">
-                    <label class="mb-1" for="quantity">Sets</label>
-                    <input type="number" class="form-control" id="quantity" name="quantity" value="1" min="1" max="100" step="1" required>
+                    <label class="mb-1" for="quantity">Sets <small class="text-muted">(1–<?= GSO_MAX_ITEM_SETS ?>)</small></label>
+                    <input type="number" class="form-control" id="quantity" name="quantity" value="1" min="1" max="<?= GSO_MAX_ITEM_SETS ?>" step="1" required>
                   </div>
                 </div>
               </div>
@@ -773,8 +773,8 @@ if(!isset($_SESSION['alogin'])){
                     <div class="d-flex justify-content-between align-items-center flex-wrap" style="gap:0.75rem;">
                       <h3 class="card-title mb-0"><i class="fas fa-file-alt"></i>&nbsp; Item Information</h3>
                       <div class="form-group mb-0">
-                        <label class="mb-1" for="edit_np_set_count">Sets</label>
-                        <input type="number" class="form-control" id="edit_np_set_count" name="set_count" value="0" min="1" max="100" step="1">
+                        <label class="mb-1" for="edit_np_set_count">Sets <small class="text-muted">(1–<?= GSO_MAX_ITEM_SETS ?>)</small></label>
+                        <input type="number" class="form-control" id="edit_np_set_count" name="set_count" value="0" min="1" max="<?= GSO_MAX_ITEM_SETS ?>" step="1">
                       </div>
                     </div>
                   </div>
