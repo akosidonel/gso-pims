@@ -1799,6 +1799,8 @@ if (!function_exists('gso_fund_inventory_summary_rows')) {
         $table = $source['table'];
         $historyTable = $source['history'];
         $fundLabel = mysqli_real_escape_string($conn, $source['label']);
+        $groupId = $table === 'donation' && gso_column_exists($conn, $table, 'donation_group_id')
+            ? 'COALESCE(f.donation_group_id, f.id)' : 'f.id';
 
         $sql = "
             SELECT
@@ -1826,7 +1828,7 @@ if (!function_exists('gso_fund_inventory_summary_rows')) {
             LEFT JOIN department AS d_by_id ON d_by_id.dept_id = h.dept_id
             GROUP BY
                 CASE
-                    WHEN TRIM(COALESCE(f.purchase_order, '')) = '' THEN CONCAT('ID:', f.id)
+                    WHEN TRIM(COALESCE(f.purchase_order, '')) = '' THEN CONCAT('ID:', {$groupId})
                     ELSE CONCAT('PO:', UPPER(TRIM(f.purchase_order)))
                 END
             ORDER BY MAX(f.created_at) DESC, MIN(f.id) DESC
@@ -1866,6 +1868,12 @@ if (isset($_POST['fetch_donation_summary'])) {
     exit;
 }
 
+function gso_next_manual_fund_id(mysqli $conn, string $table, string $history): int {
+    $sql = "SELECT LEAST(COALESCE((SELECT MIN(id) FROM {$table}), 0),
+                         COALESCE((SELECT MIN(id) FROM {$history}), 0), 0) - 1";
+    return (int)$conn->query($sql)->fetch_row()[0];
+}
+
 function gso_donation_entry_order(string $alias): string {
     // Direct donations count down from -1. Transferred purchases retain increasing positive IDs.
     $alias = $alias === 'np' ? 'np' : 'f';
@@ -1886,24 +1894,31 @@ if (!function_exists('gso_fund_inventory_group_rows')) {
         $table = $source['table'];
         $historyTable = $source['history'];
 
+        $hasSets = $table === 'donation' && gso_column_exists($conn, $table, 'donation_group_id');
+        $groupId = $hasSets ? 'COALESCE(donation_group_id, id)' : 'id';
+        $setId = $hasSets ? 'f.donation_set_id' : 'NULL';
         if ($po === '' && $rowId !== 0) {
-            $lookupStmt = $conn->prepare("SELECT purchase_order FROM {$table} WHERE id = ? LIMIT 1");
+            $lookupStmt = $conn->prepare("SELECT purchase_order, {$groupId} AS group_id FROM {$table} WHERE id = ? LIMIT 1");
             if ($lookupStmt) {
                 $lookupStmt->bind_param('i', $rowId);
                 $lookupStmt->execute();
                 $lookupResult = $lookupStmt->get_result();
                 if ($lookupResult && ($lookupRow = mysqli_fetch_assoc($lookupResult))) {
                     $po = trim((string)($lookupRow['purchase_order'] ?? ''));
+                    $rowId = (int)$lookupRow['group_id'];
                 }
                 $lookupStmt->close();
             }
         }
 
         $where = $po !== '' ? 'UPPER(TRIM(f.purchase_order)) = UPPER(?)' : 'f.id = ?';
+        if ($hasSets && $po === '') {
+            $where = "COALESCE(f.donation_group_id, f.id) = ? AND TRIM(COALESCE(f.purchase_order, '')) = ''";
+        }
         $order = $table === 'donation' ? gso_donation_entry_order('f') : 'ORDER BY f.id ASC';
         $sql = "
             SELECT
-                f.id,
+                f.id, {$setId} AS donation_set_id,
                 f.unit, f.item, f.model, f.description,
                 f.serial_number, f.serial_number_2,
                 COALESCE(
@@ -1956,6 +1971,7 @@ if (!function_exists('gso_new_purchase_group_modal_items')) {
         $grouped = [];
         foreach ($rows as $row) {
             $signatureParts = [
+                $row['donation_set_id'] ?? '',
                 strtoupper(trim((string)($row['category'] ?? ''))),
                 strtoupper(trim((string)($row['unit'] ?? ''))),
                 strtoupper(trim((string)($row['item'] ?? ''))),
@@ -9256,11 +9272,17 @@ if (isset($_POST['update_new_purchase_group'])) {
 
         $postedSetKeys = isset($_POST['set_keys']) && is_array($_POST['set_keys']) ? $_POST['set_keys'] : [];
         $setKeys = [];
+        $addingSets = false;
         foreach ($postedSetKeys as $postedKey) {
             $setKey = trim((string)$postedKey);
-            if ($setKey !== '' && isset($groupedItems[$setKey]) && !in_array($setKey, $setKeys, true)) {
+            $isNew = $fundInventoryKey === 'donation' && preg_match('/^tmp_\d+$/', $setKey);
+            if (($isNew || isset($groupedItems[$setKey])) && !in_array($setKey, $setKeys, true)) {
                 $setKeys[] = $setKey;
             }
+            $addingSets = $addingSets || $isNew;
+        }
+        if ($addingSets && (count($setKeys) > GSO_MAX_ITEM_SETS || array_diff(array_keys($groupedItems), $setKeys))) {
+            return json_response(422, 'Check the set count and reopen the donation before adding sets.');
         }
         if (empty($setKeys)) {
             $setKeys = array_keys($groupedItems);
@@ -9391,9 +9413,37 @@ if (isset($_POST['update_new_purchase_group'])) {
 
         $table = $source['table'];
         $historyTable = $source['history'];
-        mysqli_begin_transaction($conn);
-
         try {
+            if ($addingSets && !gso_column_exists($conn, 'donation', 'donation_group_id')) {
+                // Keep unnumbered donations together and distinguish sets with identical details.
+                $conn->query("ALTER TABLE donation ADD COLUMN IF NOT EXISTS donation_group_id INT NULL,
+                              ADD COLUMN IF NOT EXISTS donation_set_id INT NULL");
+            }
+            mysqli_begin_transaction($conn);
+            if ($addingSets) {
+                $anchor = (int)$currentRows[0]['id'];
+                $conn->query("SELECT id FROM donation WHERE id = {$anchor} FOR UPDATE");
+                $latest = gso_fund_inventory_group_rows($conn, 'donation', '', $anchor);
+                if ($latest !== $currentRows) {
+                    throw new RuntimeException('This donation changed. Reopen it before adding sets.');
+                }
+                if ($po !== '') {
+                    $link = $conn->prepare('UPDATE donation SET donation_group_id = ? WHERE UPPER(TRIM(purchase_order)) = UPPER(?)');
+                    $link->execute([$anchor, $po]);
+                }
+                $nextId = gso_next_manual_fund_id($conn, 'donation', 'donation_history');
+                $createdAt = date('F j, Y');
+                $references = [];
+                $numbers = [];
+                $insertItem = $conn->prepare("INSERT INTO donation
+                    (id, donation_group_id, donation_set_id, fund, category, unit, item, model, description,
+                     serial_number, serial_number_2, unit_value, date_aquired, account_code, supplier,
+                     par_ics_number, purchase_order, purchase_request, obr_number, jev_number, remarks, created_at)
+                    VALUES (?, ?, ?, 'DONATION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $insertHistory = $conn->prepare("INSERT INTO donation_history
+                    (id, emp_id, dept_id, par_number, reference_number, status, category, created_at)
+                    VALUES (?, ?, ?, ?, ?, 1, ?, ?)");
+            }
             $itemSql = "UPDATE {$table}
                         SET unit=?, item=?, model=?, description=?, serial_number=?, serial_number_2=?,
                             property_number=?, unit_value=?, date_aquired=?, account_code=?, supplier=?,
@@ -9414,26 +9464,16 @@ if (isset($_POST['update_new_purchase_group'])) {
             }
 
             foreach ($setKeys as $setKey) {
-                $currentItem = $groupedItems[$setKey] ?? null;
-                if (!$currentItem) {
-                    continue;
-                }
+                $currentItem = $groupedItems[$setKey] ?? [];
+                $isNew = !$currentItem && $addingSets;
                 $setDepartment = $resolveFundDepartment($setKey);
                 $setDepartmentCode = trim((string)($setDepartment['department_code'] ?? ''));
                 $setDepartmentPk = (int)($setDepartment['dept_id'] ?? 0);
                 $setHistoryDepartment = $setDepartmentCode !== '' ? $setDepartmentCode : (string)$setDepartmentPk;
 
-                $existingIdsCsv = $getPostedMapValue('existing_item_ids', $setKey, '');
-                $existingIds = array_values(array_filter(array_map('intval', preg_split('/\s*,\s*/', $existingIdsCsv, -1, PREG_SPLIT_NO_EMPTY))));
-                if (empty($existingIds)) {
-                    $existingIds = array_values(array_filter(array_map('intval', (array)($currentItem['existing_item_ids'] ?? []))));
-                }
-                if (empty($existingIds)) {
-                    continue;
-                }
-
+                $existingIds = $currentItem['existing_item_ids'] ?? [];
                 $postedQuantity = $normalizeItemQuantity($getPostedMapValue('item_quantity', $setKey, (string)count($existingIds)));
-                if ($postedQuantity !== count($existingIds)) {
+                if (!$isNew && $postedQuantity !== count($existingIds)) {
                     throw new RuntimeException('Changing set quantity is not supported for fund inventory records.');
                 }
 
@@ -9453,6 +9493,32 @@ if (isset($_POST['update_new_purchase_group'])) {
                 $propertyNumberInput = trim((string)$getPostedMapValue('property_number', $setKey, $currentItem['property_number'] ?? ''));
                 $unitValueRaw = str_replace(',', '', trim((string)$getPostedMapValue('unit_value', $setKey, $currentItem['unit_value'] ?? '0')));
                 $unitValue = (float)($unitValueRaw !== '' ? $unitValueRaw : 0);
+
+                if ($addingSets) {
+                    $key = $category . '|' . $setHistoryDepartment . '|' . $resolvedEmployeeInt;
+                    $firstRow = $currentById[$existingIds[0] ?? 0] ?? [];
+                    if (!empty($firstRow['reference_number'])) { $references[$key] = $firstRow['reference_number']; }
+                    if (!$isNew && $parIcsNumber !== '') { $numbers[$key] = $parIcsNumber; }
+                }
+                if ($isNew) {
+                    if (!in_array($category, ['PAR', 'ICS'], true) || $unit === '' || $itemName === '' || $unitValue < 0) {
+                        throw new RuntimeException('Check the category, unit, asset class and value for each new set.');
+                    }
+                    $references[$key] ??= generateReferenceNumber($conn, 'donation_history', 'reference_number');
+                    $numbers[$key] ??= gso_generate_next_par_ics_number($conn, $category, $year, gso_par_ics_source_tables($conn));
+                    $setId = $nextId;
+                    for ($copy = 1; $copy <= $postedQuantity; $copy++) {
+                        $id = $nextId--;
+                        $serialOne = gso_clean_text_for_db($getPostedNestedMapValue('serial_number', $setKey, $copy));
+                        $serialTwo = gso_clean_text_for_db($getPostedNestedMapValue('serial_number_2', $setKey, $copy));
+                        $insertItem->execute([$id, $anchor, $setId, $category, $unit, $itemName, $model, $description,
+                            $serialOne, $serialTwo, $unitValue, $year, $accountCode, $supplier, $numbers[$key],
+                            $purchaseOrder, $purchaseRequest, $obrNumber, $jevNumber, $remarks, $createdAt]);
+                        $insertHistory->execute([$id, $resolvedEmployeeInt ?: null, $setHistoryDepartment,
+                            'NPID:' . $id, $references[$key], $category, $createdAt]);
+                    }
+                    continue;
+                }
 
                 foreach (array_values($existingIds) as $copyOffset => $existingId) {
                     $existingId = (int)$existingId;
@@ -10801,18 +10867,7 @@ if (isset($_POST['save_item'])) {
         $insertedCount = 0;
         $printRefs = ['PAR' => [], 'ICS' => []];
         $reservedPropertyNumbers = [];
-        $nextManualFundId = function($mainTable, $historyTable) use ($conn) {
-            $mainTable = preg_replace('/[^A-Za-z0-9_]/', '', (string)$mainTable);
-            $historyTable = preg_replace('/[^A-Za-z0-9_]/', '', (string)$historyTable);
-            $sql = "SELECT LEAST(COALESCE((SELECT MIN(id) FROM {$mainTable}), 0), COALESCE((SELECT MIN(id) FROM {$historyTable}), 0), 0) - 1 AS next_id";
-            $res = mysqli_query($conn, $sql);
-            if ($res && mysqli_num_rows($res) === 1) {
-                $row = mysqli_fetch_assoc($res);
-                return (int)($row['next_id'] ?? -1);
-            }
-            return -1;
-        };
-        $nextDonationId = $isDonation ? $nextManualFundId('donation', 'donation_history') : null;
+        $nextDonationId = $isDonation ? gso_next_manual_fund_id($conn, 'donation', 'donation_history') : null;
         $nextPurchaseId = $explicitPurchaseId && !$isDonation ? max(1, gso_next_int_id($conn, 'new_purchase', 'id')) : null;
 
         $purchaseBatch = [];
@@ -11243,19 +11298,8 @@ if (isset($_POST['save_item'])) {
     };
 
     mysqli_begin_transaction($conn);
-    $nextManualFundId = function($mainTable, $historyTable) use ($conn) {
-        $mainTable = preg_replace('/[^A-Za-z0-9_]/', '', (string)$mainTable);
-        $historyTable = preg_replace('/[^A-Za-z0-9_]/', '', (string)$historyTable);
-        $sql = "SELECT LEAST(COALESCE((SELECT MIN(id) FROM {$mainTable}), 0), COALESCE((SELECT MIN(id) FROM {$historyTable}), 0), 0) - 1 AS next_id";
-        $res = mysqli_query($conn, $sql);
-        if ($res && mysqli_num_rows($res) === 1) {
-            $row = mysqli_fetch_assoc($res);
-            return (int)($row['next_id'] ?? -1);
-        }
-        return -1;
-    };
-    $nextTrustFundId = $isTrustFund ? $nextManualFundId('trust_fund', 'trust_fund_history') : null;
-    $nextDonationId = $isDonation ? $nextManualFundId('donation', 'donation_history') : null;
+    $nextTrustFundId = $isTrustFund ? gso_next_manual_fund_id($conn, 'trust_fund', 'trust_fund_history') : null;
+    $nextDonationId = $isDonation ? gso_next_manual_fund_id($conn, 'donation', 'donation_history') : null;
     $referenceNumberByAccountability = [];
     $printRefs = ['PAR' => [], 'ICS' => []];
     $reservedPropertyNumbers = [];

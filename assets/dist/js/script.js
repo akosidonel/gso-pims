@@ -3737,7 +3737,7 @@ $(function(){
 
     function npDetailNormalizeSetCount(value) {
       var count = parseInt(value, 10) || 1;
-      if (count < 1) { count = 1; }
+      count = Math.max(count, Number($('#edit_np_set_count').attr('min')) || 1);
       count = Math.min(count, Number($('#edit_np_set_count').attr('max')));
       return count;
     }
@@ -4604,7 +4604,7 @@ $(function(){
       npDetailRenderEndUserRows();
     }
 
-    function npDetailRenderEndUserRows() {
+    function npDetailRenderEndUserRows(start) {
       var $single = $('#edit_np_emp_single');
       var $setSections = $('#editNpItemRows .edit-np-set-accountability');
       var $multiToggle = $('#editNpMultipleEndUserCheckBox');
@@ -4661,7 +4661,7 @@ $(function(){
       $newEmpSection.stop(true, true).hide();
       $('#edit_np_new_emp, #edit_np_position').prop('disabled', true).prop('required', false);
 
-      $.each(npDetailState.items, function (_, item) {
+      $.each(npDetailState.items.slice(start || 0), function (_, item) {
         var itemKey = String(item.key || '');
         var deptValue = String(item.dept || item.department_code || '').trim();
         var empValue = String(item.emp_id || '').trim();
@@ -4709,7 +4709,7 @@ $(function(){
       }
 
       var html = '';
-      $.each(npDetailState.items, function (_, item) {
+      $.each(npDetailState.items.slice(opts.start || 0), function (_, item) {
         var itemId = parseInt(item.id, 10) || 0;
         var itemKey = String(item.key || '');
         var hasPersistedIds = $.grep($.isArray(item.existing_item_ids) ? item.existing_item_ids : [itemId], function (value) {
@@ -4826,8 +4826,13 @@ $(function(){
           + '</div>';
       });
 
-      $wrap.html(html);
-      $wrap.find('.item-set-card').each(function () {
+      if (!opts.start) { $wrap.empty(); }
+      var $cards = $(html).appendTo($wrap);
+      if (npDetailSourceContext() === 'fund_inventory') {
+        $cards.find('.edit-np-remove-set').hide();
+        if (!opts.start) { $cards.find('.edit-np-item-quantity').prop('readonly', true); }
+      }
+      $cards.each(function () {
         npDetailApplySerialVisibilityState($(this), false);
         npDetailApplyNoBrandState($(this));
         npDetailApplyNoAmountState($(this));
@@ -5244,13 +5249,12 @@ $(function(){
       $('#edit_np_dept').val(group.department_code || '');
       $('#editNpDetailPrintBtn').toggle(npDetailSourceContext() !== 'fund_inventory' || npDetailFundInventoryKey() === 'donation');
       $('#edit_np_fund').prop('disabled', npDetailSourceContext() === 'fund_inventory');
-      $('#edit_np_set_count').prop('readonly', npDetailSourceContext() === 'fund_inventory');
+      var donation = npDetailFundInventoryKey() === 'donation';
+      $('#edit_np_set_count')
+        .attr('min', donation ? npDetailState.items.length : 1)
+        .prop('readonly', npDetailSourceContext() === 'fund_inventory' && !donation);
       npDetailRenderItemRows({ skipParIcsRefresh: true });
       npDetailRenderBundleRows();
-      if (npDetailSourceContext() === 'fund_inventory') {
-        $('#editNpItemRows .edit-np-remove-set').hide();
-        $('#editNpItemRows .edit-np-item-quantity').prop('readonly', true);
-      }
       npDetailLoadDepartmentsForFund(group.fund || '', group.department_code || '', function () {
         npDetailLoadEmployees(String($('#edit_np_dept').val() || '').trim(), function () {
           npDetailRenderEndUserRows();
@@ -5412,7 +5416,8 @@ $(function(){
 
     function npDetailAdjustSetCount(nextCount) {
       nextCount = npDetailNormalizeSetCount(nextCount);
-      if (nextCount === npDetailState.items.length) { return; }
+      var previousCount = npDetailState.items.length;
+      if (nextCount === previousCount) { return; }
       npDetailSnapshotBundleRows();
       while (npDetailState.items.length < nextCount) {
         npDetailState.items.push(npDetailCreateBlankItem());
@@ -5421,6 +5426,14 @@ $(function(){
         npDetailState.items.pop();
       }
       npDetailResetSetNumbers();
+      if (npDetailFundInventoryKey() === 'donation') {
+        $('#editNpItemRows .item-set-card').slice(nextCount).remove();
+        npDetailRenderItemRows({ start: previousCount });
+        if (npDetailState.useMultipleEndUsers || previousCount === 1 || nextCount === 1) {
+          npDetailRenderEndUserRows(previousCount);
+        }
+        return;
+      }
       npDetailRenderItemRows();
       npDetailRenderEndUserRows();
       npDetailRenderBundleRows();
@@ -5429,11 +5442,6 @@ $(function(){
 
     function npDetailReloadTable() {
       if (!($.fn.dataTable && $.fn.dataTable.isDataTable('#addItemNewPurchaseTable'))) { return; }
-
-      if (npDetailSourceContext() === 'fund_inventory') {
-        window.location.reload();
-        return;
-      }
 
       var table = $('#addItemNewPurchaseTable').DataTable();
       var settings = table.settings()[0] || {};
@@ -5454,6 +5462,8 @@ $(function(){
     }
 
     function npDetailReloadGroup(onDone) {
+      var currentGroup = npDetailState.group;
+      var isDonation = npDetailFundInventoryKey() === 'donation';
       $.ajax({
         url: '../auth/auth.php',
         type: 'POST',
@@ -5461,7 +5471,7 @@ $(function(){
         dataType: 'json',
         data: {
           fetch_new_purchase_group: 1,
-          po: String($('#edit_np_po').val() || $('#edit_np_group_po').val() || '').trim(),
+          po: isDonation ? '' : String($('#edit_np_po').val() || $('#edit_np_group_po').val() || '').trim(),
           row_id: parseInt($('#edit_np_group_row_id').val(), 10) || 0,
           source_context: npDetailSourceContext(),
           fund_inventory_key: npDetailFundInventoryKey()
@@ -5471,7 +5481,12 @@ $(function(){
             var group = resp.data.group || {};
             var cacheKey = npDetailGroupCacheKey(group.po, group.row_id, npDetailSourceContext(), npDetailFundInventoryKey());
             npDetailGroupCache[cacheKey] = resp.data;
-            npDetailFillModal(resp.data);
+            if (npDetailState.group === currentGroup) {
+              var $body = $('#editNpDetailModal .modal-body');
+              var scrollTop = $body.scrollTop();
+              npDetailFillModal(resp.data, { skipDerivedRefresh: isDonation });
+              $body.scrollTop(scrollTop);
+            }
             if (typeof onDone === 'function') { onDone(true, resp); }
             return;
           }
@@ -5683,7 +5698,8 @@ $(function(){
 
     $(document)
       .off('input.editNpSetCount change.editNpSetCount blur.editNpSetCount', '#edit_np_set_count')
-      .on('input.editNpSetCount change.editNpSetCount blur.editNpSetCount', '#edit_np_set_count', function () {
+      .on('input.editNpSetCount change.editNpSetCount blur.editNpSetCount', '#edit_np_set_count', function (event) {
+        if (event.type === 'input' && Number(this.value) < Number(this.min)) { return; }
         var count = npDetailNormalizeSetCount($(this).val());
         $(this).val(count);
         npDetailAdjustSetCount(count);
@@ -6044,6 +6060,7 @@ $(function(){
           text: 'Please confirm that the edited item/equipment details are correct.',
           confirmButtonText: 'Yes, update'
         }, function () {
+          var savedGroup = npDetailState.group;
           var $btn = $('#editNpDetailSaveBtn').prop('disabled', true);
           $('#editNpDetailForm')
             .find('input[type="text"], textarea')
@@ -6150,13 +6167,19 @@ $(function(){
                 Swal ? Swal.fire({ icon: 'error', title: message }) : alert(message);
                 return;
               }
-              npDetailReloadGroup(function () {
+              npDetailReloadTable();
+              if (npDetailState.group !== savedGroup) { return; }
+              npDetailReloadGroup(function (refreshed) {
+                if (!refreshed) {
+                  var warning = 'Changes saved. Reopen the item to see the latest details.';
+                  Swal ? Swal.fire({ icon: 'warning', title: warning }) : alert(warning);
+                  return;
+                }
                 if (Swal) {
                   Swal.fire({ icon: 'success', title: resp.message || 'Updated successfully.' });
                 } else {
                   alert(resp.message || 'Updated successfully.');
                 }
-                npDetailReloadTable();
               });
             },
             error: function () {
