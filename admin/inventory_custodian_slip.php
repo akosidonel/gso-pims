@@ -76,6 +76,9 @@ function gso_fetch_new_condition_ics_rows(mysqli $conn, string $table, string $h
         $sql .= ' AND UPPER(COALESCE(NULLIF(np.property_number, \'\'), h.par_number, CONCAT(\'NPID:\', np.id))) IN (' . $parsIn . ')';
     }
 
+    if ($tableSafe === 'donation') {
+        $sql .= ' ' . gso_donation_entry_order('np');
+    }
     $stmt = $conn->prepare($sql);
     if (!$stmt) { return $rows; }
     $types = str_repeat('s', count($refs)) . str_repeat('s', count($pars));
@@ -599,7 +602,7 @@ if (is_array($rows) && count($rows) > 1) {
         $u = strtoupper(trim((string)($r['user'] ?? '')));
         if ($u !== '') { $users[$u] = true; }
     }
-    if (count($users) > 1) {
+    if (count($users) > 1 && !in_array('donation', array_column($rows, 'source_table'), true)) {
         usort($rows, function ($a, $b) {
             $ua = strtoupper(trim((string)($a['user'] ?? '')));
             $ub = strtoupper(trim((string)($b['user'] ?? '')));

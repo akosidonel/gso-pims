@@ -393,8 +393,7 @@ function gso_printpar_append_fund_rows(mysqli $conn, array &$items, array &$meta
       AND REPLACE(UPPER(h.category), '.', '') = 'PAR'
       AND h.status = 1
       {$parsFilter}
-    ORDER BY f.id ASC
-  ";
+  " . ($table === 'donation' ? gso_donation_entry_order('f') : 'ORDER BY f.id ASC');
 
   $stmt = $conn->prepare($sql);
   if (!$stmt) { return; }

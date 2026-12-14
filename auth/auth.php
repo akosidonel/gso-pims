@@ -1866,6 +1866,12 @@ if (isset($_POST['fetch_donation_summary'])) {
     exit;
 }
 
+function gso_donation_entry_order(string $alias): string {
+    // Direct donations count down from -1. Transferred purchases retain increasing positive IDs.
+    $alias = $alias === 'np' ? 'np' : 'f';
+    return "ORDER BY STR_TO_DATE({$alias}.created_at, '%M %e, %Y'), {$alias}.id < 0, ABS({$alias}.id)";
+}
+
 if (!function_exists('gso_fund_inventory_group_rows')) {
     function gso_fund_inventory_group_rows(mysqli $conn, $fundKey, $po = '', $rowId = 0) {
         $source = gso_fund_inventory_source_map($fundKey);
@@ -1894,6 +1900,7 @@ if (!function_exists('gso_fund_inventory_group_rows')) {
         }
 
         $where = $po !== '' ? 'UPPER(TRIM(f.purchase_order)) = UPPER(?)' : 'f.id = ?';
+        $order = $table === 'donation' ? gso_donation_entry_order('f') : 'ORDER BY f.id ASC';
         $sql = "
             SELECT
                 f.id,
@@ -1921,7 +1928,7 @@ if (!function_exists('gso_fund_inventory_group_rows')) {
             LEFT JOIN department AS d_by_code ON d_by_code.department_code = h.dept_id
             LEFT JOIN employee AS e ON e.emp_id = h.emp_id
             WHERE {$where}
-            ORDER BY f.id ASC
+            {$order}
         ";
 
         $stmt = $conn->prepare($sql);
