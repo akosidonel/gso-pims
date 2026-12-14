@@ -3232,7 +3232,7 @@ $(function(){
 
   if ($('#addItemNewPurchaseTable').length && $.fn.dataTable && !$.fn.dataTable.isDataTable('#addItemNewPurchaseTable')) {
     function gsoNpEsc(text) {
-      return $('<div>').text(text === null || text === undefined ? '' : String(text)).html();
+      return $('<div>').text(text === null || text === undefined ? '' : String(text)).html().replace(/"/g, '&quot;');
     }
 
     function gsoNpTextOrNull(text) {
@@ -3254,6 +3254,7 @@ $(function(){
       }
     }
 
+    var isDonationSummary = gsoNpFundKey() === 'donation';
     var npSelectedRows = Object.create(null);
     var npSelectionRevision = 0;
     var npSelectionRequest = null;
@@ -3270,11 +3271,12 @@ $(function(){
       autoWidth: false,
       deferRender: true,
       processing: true,
-      serverSide: true,
+      serverSide: !isDonationSummary,
       pageLength: 10,
       searchDelay: 350,
       ajax: {
-        url: '../auth/fetch_new_purchase_summary.php',
+        url: isDonationSummary ? '../auth/auth.php' : '../auth/fetch_new_purchase_summary.php',
+        data: isDonationSummary ? { fetch_donation_summary: 1 } : {},
         type: 'POST',
         cache: false,
         timeout: 15000,
@@ -3373,15 +3375,9 @@ $(function(){
             var sourceContext = gsoNpSourceContext();
             if (sourceContext === 'fund_inventory') {
               var selectedFundIds = [];
-              $(addItemNpTable.rows({ search: 'applied' }).nodes()).find('input.add-item-np-checkbox:checked').each(function () {
-                var idsCsv = String($(this).data('itemIds') || '').trim();
-                if (!idsCsv) { return; }
-                idsCsv.split(',').forEach(function (idValue) {
-                  var id = parseInt(String(idValue || '').trim(), 10) || 0;
-                  if (id > 0 && $.inArray(id, selectedFundIds) === -1) {
-                    selectedFundIds.push(id);
-                  }
-                });
+              addItemNpTable.rows({ search: 'applied' }).data().each(function (row) {
+                if (!npSelectedRows[npSelectionKey(row)]) { return; }
+                row.item_ids.forEach(function (id) { selectedFundIds.push(id); });
               });
 
               if (!selectedFundIds.length) {
@@ -3521,6 +3517,16 @@ $(function(){
       ]
     });
 
+    if (isDonationSummary) {
+      ['excel', 'print'].forEach(function (format, index) {
+        addItemNpTable.button().add(index, {
+          extend: format,
+          title: $('#reportTitle').text().trim(),
+          exportOptions: { columns: [1, 2, 3, 4, 5, 6] }
+        });
+      });
+    }
+
     function syncAddItemNpSelectAll() {
       var $checks = $(addItemNpTable.rows({ search: 'applied' }).nodes()).find('input.add-item-np-checkbox');
       var checkedCount = $checks.filter(':checked').length;
@@ -3539,6 +3545,13 @@ $(function(){
           npSelectedRows = Object.create(null);
           $(addItemNpTable.rows().nodes()).find('input.add-item-np-checkbox').prop('checked', false);
           syncAddItemNpSelectAll();
+          return;
+        }
+        if (isDonationSummary) {
+          addItemNpTable.rows({ search: 'applied' }).data().each(function (row) {
+            npSelectedRows[npSelectionKey(row)] = row;
+          });
+          addItemNpTable.draw(false);
           return;
         }
         // Fetch only identities, so Select All still includes matching rows on other pages.
@@ -5229,7 +5242,7 @@ $(function(){
       $('#edit_np_obr').val(group.obr_number || '');
       $('#edit_np_jev').val(group.jev_number || '');
       $('#edit_np_dept').val(group.department_code || '');
-      $('#editNpDetailPrintBtn').toggle(npDetailSourceContext() !== 'fund_inventory');
+      $('#editNpDetailPrintBtn').toggle(npDetailSourceContext() !== 'fund_inventory' || npDetailFundInventoryKey() === 'donation');
       $('#edit_np_fund').prop('disabled', npDetailSourceContext() === 'fund_inventory');
       $('#edit_np_set_count').prop('readonly', npDetailSourceContext() === 'fund_inventory');
       npDetailRenderItemRows({ skipParIcsRefresh: true });

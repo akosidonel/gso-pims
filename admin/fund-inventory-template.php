@@ -170,6 +170,23 @@ $assetClasses = array(
         <input type="hidden" id="np_source_context" value="fund_inventory">
         <input type="hidden" id="np_fund_key" value="<?php echo htmlspecialchars($fundKey, ENT_QUOTES, 'UTF-8'); ?>">
         <div class="table-responsive">
+          <?php if ($fundKey === 'donation'): ?>
+          <table id="addItemNewPurchaseTable" class="table table-bordered table-hover w-100 mb-0">
+            <thead>
+              <tr class="bg-dark text-light bg-gradient bg-opacity-150">
+                <th class="text-center"><input type="checkbox" id="add_item_np_select_all" aria-label="Select all donations"></th>
+                <th>P.O NO.</th>
+                <th>P.R. NO.</th>
+                <th>O.B.R. NO.</th>
+                <th>SUPPLIER</th>
+                <th>DEPARTMENT</th>
+                <th>TOTAL AMOUNT</th>
+                <th>ACTION</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <?php else: ?>
           <table id="FundInventoryTable" class="table table-bordered table-hover">
             <thead>
               <tr class="bg-dark text-light bg-gradient bg-opacity-150">
@@ -196,6 +213,7 @@ $assetClasses = array(
               </tr>
             </tbody>
           </table>
+          <?php endif; ?>
         </div>
       </div>
     </div>

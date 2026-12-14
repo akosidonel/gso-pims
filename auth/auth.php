@@ -1813,10 +1813,15 @@ if (!function_exists('gso_fund_inventory_summary_rows')) {
                 MAX(COALESCE(d_by_id.department_name, d_by_code.department_name)) AS department_name,
                 SUM(COALESCE(f.unit_value, 0)) AS total_amount,
                 MAX(f.created_at) AS created_at,
+                SUM(CHAR_LENGTH(f.id) + 1) - 1 AS ids_length,
                 GROUP_CONCAT(f.id ORDER BY f.id ASC) AS item_ids_csv
             FROM {$table} AS f
-            LEFT JOIN {$historyTable} AS h
-                ON h.id = f.id AND h.status = 1
+            LEFT JOIN (
+                SELECT id, MAX(dept_id) AS dept_id
+                FROM {$historyTable}
+                WHERE status = 1
+                GROUP BY id
+            ) AS h ON h.id = f.id
             LEFT JOIN department AS d_by_code ON d_by_code.department_code = h.dept_id
             LEFT JOIN department AS d_by_id ON d_by_id.dept_id = h.dept_id
             GROUP BY
@@ -1832,6 +1837,33 @@ if (!function_exists('gso_fund_inventory_summary_rows')) {
         $stmt->execute();
         return $stmt->get_result();
     }
+}
+
+if (isset($_POST['fetch_donation_summary'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (empty($_SESSION['alogin'])) {
+        http_response_code(401);
+        exit;
+    }
+
+    $result = gso_fund_inventory_summary_rows($conn, 'donation');
+    if (!$result) {
+        http_response_code(500);
+        exit;
+    }
+    $rows = [];
+    while ($row = $result->fetch_assoc()) {
+        // Never transfer a partial group if GROUP_CONCAT reached its length limit.
+        if (strlen($row['item_ids_csv']) !== (int)$row['ids_length']) {
+            http_response_code(500);
+            exit;
+        }
+        $row['item_ids'] = explode(',', $row['item_ids_csv']);
+        unset($row['ids_length'], $row['item_ids_csv']);
+        $rows[] = $row;
+    }
+    echo json_encode(['data' => $rows], JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
 }
 
 if (!function_exists('gso_fund_inventory_group_rows')) {
@@ -1861,7 +1893,7 @@ if (!function_exists('gso_fund_inventory_group_rows')) {
             }
         }
 
-        $where = $po !== '' ? 'f.purchase_order = ?' : 'f.id = ?';
+        $where = $po !== '' ? 'UPPER(TRIM(f.purchase_order)) = UPPER(?)' : 'f.id = ?';
         $sql = "
             SELECT
                 f.id,
